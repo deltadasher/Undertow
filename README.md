@@ -91,11 +91,12 @@ read, and `livelyPropertyListener(name, value)` is called for every setting.
 | `fireflies` | glowing fireflies over a moonlit meadow | move to nudge them away |
 | `tide` | layered waves meeting a sandy shore | move to disturb the water |
 | `loom` | gently shifting threads with a copper accent | move to bend the threads |
-| `dunes` | wind-sculpted desert under a low sun | - |
-| `eclipse` | a dark sun with a moving corona | - |
-| `rainroom` | rain on glass with distant city lights | - |
+| `dunes` | wind-sculpted golden-hour Sahara dunes under a low sun | subtle camera parallax |
+| `eclipse` | total solar eclipse with filamentary K-corona streamers and H-alpha prominences | subtle parallax, click for diamond-ring flare |
+| `rainroom` | rainy night window with refractive sliding droplets and soft neon city bokeh | subtle parallax, click for glass ripple |
+| `blackhole` | real-time WebGL2 Kerr relativistic black hole (Gargantua, M87*, Quasar, Schwarzschild, Dormant Sgr A*) | tilts orbital view, click for subtle zoom breath |
 
-These six scenes are written in Rust in `wallpaper-engine/` and compiled to WebAssembly. Their small HTML adapters connect the Rust renderer to the browser canvas and Undertow settings. To rebuild them, install the `wasm32-unknown-unknown` target, run `cargo build --release --target wasm32-unknown-unknown --manifest-path wallpaper-engine/Cargo.toml`, and copy the resulting `wallpaper-engine/target/wasm32-unknown-unknown/release/undertow_scenes.wasm` into each of the six preset folders as `scene.wasm`.
+All built-in presets are self-contained WebGL2 / Canvas2D HTML pages with 60 FPS pacing and automatic pause on hide, embedded directly in the binary.
 
 ## Writing a wallpaper
 

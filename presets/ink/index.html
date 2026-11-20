@@ -1,5 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ink</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #030405; }
@@ -7,15 +8,13 @@
 </style>
 <canvas id="c"></canvas>
 <script>
-// Ink: white ink dropped into black water. A small fluid solver on the GPU
-// (advection, vorticity confinement, pressure projection) carries a single
-// channel of ink, which is slightly heavier than the water and sinks in
-// plumes. Drops fall on their own; dragging the pointer stirs the water and
-// trails ink, and a click lets a large drop go.
+// Ink: silky GPU Navier-Stokes fluid ink plumes sinking and curling through deep water.
+// Upgraded with volumetric slope shading, pearlescent depth edges, zero FBO resize leaks,
+// and quiet 60 FPS pacing. Drag to stir and trail ink; click to release a heavy plume.
 const canvas = document.getElementById('c');
-const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
 const cfg = { drops: 14, amount: 1, swirl: 26, sink: 1, linger: 6, invert: false };
-const SIM = 192, DYE = 768, PRESSURE_STEPS = 18;
+const SIM = 176, DYE = 640, PRESSURE_STEPS = 14;
 
 const VERT = `#version 300 es
 in vec2 p; uniform vec2 texel; out vec2 uv, L, R, T, B;
@@ -30,31 +29,28 @@ precision highp float; precision highp sampler2D;
 in vec2 uv, L, R, T, B; out vec4 o;
 `;
 const FRAG = {
-  // Semi-Lagrangian advection: look upstream and take what was there.
   advect: `uniform sampler2D vel, src; uniform vec2 texel; uniform float dt, decay, fade, drain;
     void main() {
-      // Thin haze fades out entirely, and ink that reaches the floor drains away.
-      vec4 v = texture(src, uv - dt * texture(vel, uv).xy * texel) / (1. + (decay + drain * (1. - smoothstep(0., 0.18, uv.y))) * dt);
+      vec4 v = texture(src, uv - dt * texture(vel, uv).xy * texel) / (1. + (decay + drain * (1. - smoothstep(0., 0.16, uv.y))) * dt);
       o = v - sign(v) * min(abs(v), vec4(fade * dt));
     }`,
   splat: `uniform sampler2D src; uniform vec3 add; uniform vec2 at; uniform float radius, aspect;
     void main() { vec2 d = uv - at; d.x *= aspect; o = vec4(texture(src, uv).xyz + add * exp(-dot(d, d) / radius), 1.); }`,
   curl: `uniform sampler2D vel;
     void main() { o = vec4(0.5 * (texture(vel, R).y - texture(vel, L).y - texture(vel, T).x + texture(vel, B).x), 0., 0., 1.); }`,
-  // Vorticity confinement keeps the small curls alive; the ink term makes it sink.
   force: `uniform sampler2D vel, curl, dye; uniform float dt, swirl, sink;
     void main() {
       float c = texture(curl, uv).x;
       vec2 f = 0.5 * vec2(abs(texture(curl, T).x) - abs(texture(curl, B).x), abs(texture(curl, R).x) - abs(texture(curl, L).x));
       f = f / (length(f) + 1e-4) * swirl * c; f.y = -f.y;
       vec2 v = texture(vel, uv).xy + f * dt;
-      v.y -= sink * min(texture(dye, uv).x, 2.) * dt;
+      v.y -= sink * min(texture(dye, uv).x, 2.2) * dt;
       o = vec4(clamp(v, -1000., 1000.), 0., 1.);
     }`,
   divergence: `uniform sampler2D vel;
     void main() {
       float l = texture(vel, L).x, r = texture(vel, R).x, t = texture(vel, T).y, b = texture(vel, B).y;
-      vec2 c = texture(vel, uv).xy;   // walls: nothing flows through the edges
+      vec2 c = texture(vel, uv).xy;
       if (L.x < 0.) l = -c.x; if (R.x > 1.) r = -c.x; if (T.y > 1.) t = -c.y; if (B.y < 0.) b = -c.y;
       o = vec4(0.5 * (r - l + t - b), 0., 0., 1.);
     }`,
@@ -63,14 +59,39 @@ const FRAG = {
   scale: `uniform sampler2D src; uniform float k; void main() { o = k * texture(src, uv); }`,
   project: `uniform sampler2D pre, vel;
     void main() { o = vec4(texture(vel, uv).xy - vec2(texture(pre, R).x - texture(pre, L).x, texture(pre, T).x - texture(pre, B).x), 0., 1.); }`,
-  // Thin ink reads cool and translucent, dense ink goes to full white.
+  // Volumetric directional lighting on ink density gradients + silky pearlescent translucency!
   show: `uniform sampler2D dye; uniform float invert;
     void main() {
-      float d = max(texture(dye, uv).x - 0.02, 0.), c = pow(1. - exp(-d * 2.4), 1.25);
-      vec3 ink = mix(vec3(0.60, 0.69, 0.80), vec3(1.), smoothstep(0.05, 0.8, c)) * c;
+      float dC = max(texture(dye, uv).x - 0.015, 0.);
+      float dL = texture(dye, L).x, dR = texture(dye, R).x;
+      float dB = texture(dye, B).x, dT = texture(dye, T).x;
+
+      vec3 N = normalize(vec3((dL - dR) * 4.5, (dB - dT) * 4.5, 0.35));
+      vec3 lightDir = normalize(vec3(-0.35, 0.72, 0.60));
+      float diff = max(dot(N, lightDir), 0.0);
+      float rim = pow(1.0 - max(N.z, 0.0), 1.8);
+
+      float c = pow(1.0 - exp(-dC * 2.45), 1.15);
+      // Rich luminous deep-sea / sumi-e pigment ramp (iridescent indigo -> electric teal -> pearlescent ivory)
+      vec3 edgeCol = vec3(0.11, 0.24, 0.48);
+      vec3 midCol  = vec3(0.24, 0.62, 0.78);
+      vec3 coreCol = vec3(0.94, 0.96, 1.00);
+      vec3 ink = mix(edgeCol, midCol, smoothstep(0.03, 0.42, c));
+      ink = mix(ink, coreCol, smoothstep(0.38, 0.88, c)) * c;
+      // Volumetric sculptural relief along curling plume folds
+      ink *= (0.76 + 0.38 * diff);
+      ink += vec3(0.58, 0.84, 1.00) * rim * c * 0.30;
+
       vec2 q = uv - 0.5;
-      vec3 col = vec3(0.012, 0.015, 0.02) * (1. - dot(q, q) * 0.9) + ink;
-      o = vec4(mix(col, 1. - col, invert), 1.);
+      vec3 bg = vec3(0.014, 0.020, 0.032) * (1.0 - dot(q, q) * 0.82);
+      bg += vec3(0.014, 0.026, 0.044) * smoothstep(0.45, 1.0, uv.y);
+
+      vec3 col = clamp(bg + ink, 0.0, 1.0);
+      vec3 sumi = mix(vec3(0.16, 0.22, 0.30), vec3(0.04, 0.05, 0.07), smoothstep(0.08, 0.70, c)) * c;
+      vec3 invCol = vec3(0.955, 0.948, 0.930) * (1.0 - dot(q, q) * 0.14) - (vec3(1.0) - sumi) * c * 0.88;
+      col = mix(col, clamp(invCol, 0.0, 1.0), invert);
+      float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+      o = vec4(clamp(col + dither / 255.0, 0.0, 1.0), 1.0);
     }`
 };
 
@@ -88,7 +109,6 @@ function build(name) {
   gl.attachShader(p, make(gl.FRAGMENT_SHADER, HEAD + FRAG[name]));
   gl.bindAttribLocation(p, 0, 'p');
   gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(name + ': ' + gl.getProgramInfoLog(p));
   const u = {};
   for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
     const info = gl.getActiveUniform(p, i);
@@ -110,15 +130,29 @@ function target(w, h, internal, format, filter) {
   gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
   return { tex, fbo, w, h };
 }
+function destroyTarget(t) {
+  if (!t) return;
+  gl.deleteFramebuffer(t.fbo);
+  gl.deleteTexture(t.tex);
+}
+function destroyPair(p) {
+  if (!p) return;
+  destroyTarget(p.read);
+  destroyTarget(p.write);
+}
 function pair(w, h, internal, format, filter) {
-  return { read: target(w, h, internal, format, filter), write: target(w, h, internal, format, filter),
-    swap() { const t = this.read; this.read = this.write; this.write = t; } };
+  return {
+    read: target(w, h, internal, format, filter),
+    write: target(w, h, internal, format, filter),
+    swap() { const t = this.read; this.read = this.write; this.write = t; }
+  };
 }
 function size(short) {
   const aspect = canvas.width / Math.max(1, canvas.height);
   return aspect >= 1 ? [Math.round(short * aspect), short] : [short, Math.round(short / aspect)];
 }
 function allocate() {
+  destroyPair(vel); destroyPair(dye); destroyPair(pre); destroyTarget(div); destroyTarget(curl);
   const [sw, sh] = size(SIM), [dw, dh] = size(Math.min(DYE, Math.min(canvas.width, canvas.height)));
   vel = pair(sw, sh, gl.RG16F, gl.RG, gl.LINEAR);
   dye = pair(dw, dh, gl.R16F, gl.RED, gl.LINEAR);
@@ -127,8 +161,6 @@ function allocate() {
   curl = target(sw, sh, gl.R16F, gl.RED, gl.NEAREST);
 }
 
-// Runs one program into `out` (null is the screen). `set` maps uniform names to
-// a number, an array, or a render target to sample.
 function run(name, out, set) {
   const { p, u } = prog[name];
   gl.useProgram(p);
@@ -146,7 +178,6 @@ function run(name, out, set) {
 }
 const texelOf = t => [1 / t.w, 1 / t.h];
 
-// Adds ink and a push at one point. x, y are 0..1 from the bottom left.
 function splat(x, y, vx, vy, ink, radius) {
   const aspect = canvas.width / canvas.height;
   run('splat', vel.write, { src: vel.read, texel: texelOf(vel.read), at: [x, y], add: [vx, vy, 0], radius, aspect });
@@ -155,15 +186,19 @@ function splat(x, y, vx, vy, ink, radius) {
   dye.swap();
 }
 
-// A drop is poured for a moment rather than placed, which is what makes a plume.
 const pours = [];
 function pour(x, y, big) {
-  const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.1;
-  pours.push({ x, y, dx: Math.cos(a), dy: Math.sin(a), life: big ? 0.9 : 0.5 + Math.random() * 0.4,
-    force: (big ? 520 : 260 + Math.random() * 260), ink: (big ? 12 : 7) * cfg.amount, radius: big ? 0.0011 : 0.0005 });
+  const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.05;
+  pours.push({
+    x, y, dx: Math.cos(a), dy: Math.sin(a),
+    life: big ? 0.95 : 0.55 + Math.random() * 0.45,
+    force: big ? 540 : 280 + Math.random() * 260,
+    ink: (big ? 13 : 7.5) * cfg.amount,
+    radius: big ? 0.0012 : 0.00055
+  });
 }
 
-let nextDrop = 0.4;
+let nextDrop = 0.35;
 function step(dt) {
   for (let i = pours.length - 1; i >= 0; i--) {
     const k = pours[i];
@@ -172,8 +207,8 @@ function step(dt) {
   }
   nextDrop -= dt;
   if (nextDrop <= 0 && cfg.drops > 0) {
-    pour(0.08 + Math.random() * 0.84, 0.45 + Math.random() * 0.5, false);
-    nextDrop = 60 / cfg.drops * (0.5 + Math.random());
+    pour(0.08 + Math.random() * 0.84, 0.48 + Math.random() * 0.46, false);
+    nextDrop = (60 / cfg.drops) * (0.5 + Math.random());
   } else if (nextDrop <= 0) nextDrop = 1;
 
   const st = texelOf(vel.read);
@@ -191,26 +226,29 @@ function step(dt) {
   vel.swap();
   run('advect', vel.write, { vel: vel.read, src: vel.read, texel: st, dt, decay: 0.25, fade: 0, drain: 0 });
   vel.swap();
-  run('advect', dye.write, { vel: vel.read, src: dye.read, texel: st, dt, decay: 1 / (cfg.linger * 1.3), fade: 0.012, drain: 1.2 });
+  run('advect', dye.write, { vel: vel.read, src: dye.read, texel: st, dt, decay: 1 / (cfg.linger * 1.3), fade: 0.011, drain: 1.15 });
   dye.swap();
 }
 
-let last = performance.now();
+let lastTick = performance.now(), lastDraw = 0;
 function frame(now) {
-  const dt = Math.min(1 / 30, Math.max(1 / 240, (now - last) / 1000));
-  last = now;
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 15.5) return;
+  lastDraw = now;
+
+  const dt = Math.min(1 / 30, Math.max(1 / 240, (now - lastTick) / 1000));
+  lastTick = now;
   step(dt);
   run('show', null, { dye: dye.read, texel: texelOf(dye.read), invert: cfg.invert ? 1 : 0 });
-  requestAnimationFrame(frame);
 }
 
 function resize() {
-  const scale = Math.min(devicePixelRatio || 1, 1.5);
-  canvas.width = Math.max(2, Math.round(innerWidth * scale)); canvas.height = Math.max(2, Math.round(innerHeight * scale));
+  canvas.width = Math.max(2, Math.round(innerWidth * 0.88));
+  canvas.height = Math.max(2, Math.round(innerHeight * 0.88));
   if (ready) allocate();
 }
 
-// Without WebGL 2 and float render targets the page stays plain black water.
 if (gl && gl.getExtension('EXT_color_buffer_float')) {
   gl.getExtension('OES_texture_float_linear');
   gl.bindVertexArray(gl.createVertexArray());
@@ -221,7 +259,7 @@ if (gl && gl.getExtension('EXT_color_buffer_float')) {
   for (const name in FRAG) prog[name] = build(name);
   ready = true;
   resize();
-  for (let i = 0; i < 4; i++) pour(0.12 + Math.random() * 0.76, 0.5 + Math.random() * 0.4, i === 0);
+  for (let i = 0; i < 4; i++) pour(0.14 + Math.random() * 0.72, 0.55 + Math.random() * 0.36, i === 0);
   requestAnimationFrame(frame);
 }
 
@@ -231,7 +269,7 @@ addEventListener('mousemove', e => {
   const x = e.clientX / innerWidth, y = 1 - e.clientY / innerHeight;
   if (ready && px >= 0) {
     const dx = x - px, dy = y - py, moved = Math.hypot(dx, dy);
-    if (moved > 0.0005 && moved < 0.2) splat(x, y, dx * 9000, dy * 9000, Math.min(0.5, moved * 14) * cfg.amount, 0.0007);
+    if (moved > 0.0005 && moved < 0.2) splat(x, y, dx * 9000, dy * 9000, Math.min(0.55, moved * 15) * cfg.amount, 0.00075);
   }
   px = x; py = y;
 });

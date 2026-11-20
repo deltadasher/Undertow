@@ -1,96 +1,278 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Deep field</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #080910; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #020308; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Deep field: a slowly drifting star field in three depths. Stars twinkle, the
-// view leans toward the pointer, and a click (or the occasional chance) sends a meteor.
+// Deep field: Hubble/JWST ultra-deep space with pre-baked spiral galaxy sprites,
+// pre-baked hero star halos (zero per-frame gradient allocations!), OBAFGKM spectral
+// parallax starfield, and occasional glowing meteors.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
+const g = canvas.getContext('2d', { alpha: false });
 const cfg = { stars: 1400, drift: 3, meteors: true };
-const TINTS = ['#eee9dc', '#72d9e7', '#a99cff'];
 
-let W = 0, H = 0, S = new Float32Array(0);   // x, y (0..1), depth (0..1), phase per star
-const meteors = [];
-const mouse = { x: 0, y: 0, active: false };
-let lookX = 0, lookY = 0, nextMeteor = 6;
+const SPECTRAL = [
+  [158, 198, 255], // O/B blue-white
+  [215, 228, 255], // A crisp white
+  [255, 248, 232], // F/G warm white
+  [255, 214, 158], // K pale gold
+  [255, 174, 128]  // M soft amber
+];
 
-function seed() {
-  S = new Float32Array(Math.round(cfg.stars) * 4);
-  for (let i = 0; i < S.length; i += 4) {
-    S[i] = Math.random(); S[i + 1] = Math.random();
-    S[i + 2] = Math.pow(Math.random(), 1.8); S[i + 3] = Math.random() * 6.283;
-  }
-}
-function resize() { W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
-function launch(x, y) {
-  const dir = Math.random() < 0.5 ? -1 : 1;
-  meteors.push({ x, y, vx: dir * (14 + Math.random() * 10), vy: 5 + Math.random() * 5, life: 1 });
-  if (meteors.length > 6) meteors.shift();
-}
+// Pre-bake 5 spectral hero star halo sprites (1 drawImage per hero star!)
+const heroSprites = SPECTRAL.map(([r, gr, b]) => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const sg = c.getContext('2d');
+  const rad = sg.createRadialGradient(32, 32, 0, 32, 32, 30);
+  rad.addColorStop(0.00, 'rgba(255,255,255,1.0)');
+  rad.addColorStop(0.12, 'rgba(255,255,255,0.85)');
+  rad.addColorStop(0.32, `rgba(${r},${gr},${b},0.34)`);
+  rad.addColorStop(1.00, 'rgba(0,0,0,0)');
+  sg.fillStyle = rad;
+  sg.fillRect(0, 0, 64, 64);
+  // Crisp delicate 4-point JWST/Hubble diffraction spikes baked right into the sprite!
+  sg.strokeStyle = `rgba(${r},${gr},${b},0.48)`;
+  sg.lineWidth = 1.0;
+  sg.beginPath();
+  sg.moveTo(4, 32); sg.lineTo(60, 32);
+  sg.moveTo(32, 4); sg.lineTo(32, 60);
+  sg.stroke();
+  return c;
+});
 
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  const t = now / 1000;
-  const tx = mouse.active ? mouse.x / W * 2 - 1 : 0, ty = mouse.active ? mouse.y / H * 2 - 1 : 0;
-  lookX += (tx - lookX) * Math.min(1, dt * 1.6); lookY += (ty - lookY) * Math.min(1, dt * 1.6);
+// Pre-bake 3 realistic miniature distant Hubble galaxy sprites (soft hazy disc + bright warm bulge!)
+function makeSpiralSprite(armCol, coreCol) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const sg = c.getContext('2d');
+  const cx = 64, cy = 64;
+  // Wide soft outer galactic halo
+  const halo = sg.createRadialGradient(cx, cy, 0, cx, cy, 60);
+  halo.addColorStop(0.00, `rgba(${coreCol[0]},${coreCol[1]},${coreCol[2]},0.92)`);
+  halo.addColorStop(0.14, `rgba(${coreCol[0]},${coreCol[1]},${coreCol[2]},0.48)`);
+  halo.addColorStop(0.36, `rgba(${armCol[0]},${armCol[1]},${armCol[2]},0.20)`);
+  halo.addColorStop(0.68, `rgba(${armCol[0]},${armCol[1]},${armCol[2]},0.06)`);
+  halo.addColorStop(1.00, 'rgba(0,0,0,0)');
+  sg.fillStyle = halo;
+  sg.fillRect(0, 0, 128, 128);
 
-  const wash = g.createLinearGradient(0, 0, 0, H);
-  wash.addColorStop(0, '#05060b'); wash.addColorStop(1, '#080910');
-  g.globalAlpha = 1; g.fillStyle = wash; g.fillRect(0, 0, W, H);
-
-  // One pass per tint keeps fill-style changes to three per frame.
-  for (let tint = 0; tint < 3; tint++) {
-    g.fillStyle = TINTS[tint];
-    for (let i = 0, n = 0; i < S.length; i += 4, n++) {
-      if ((n % 9 === 0 ? 1 : n % 13 === 0 ? 2 : 0) !== tint) continue;
-      const depth = S[i + 2];
-      let x = (S[i] + t * 0.0035 * cfg.drift / 3 * (0.15 + depth) - lookX * 0.03 * depth) % 1;
-      let y = (S[i + 1] - lookY * 0.03 * depth) % 1;
-      if (x < 0) x += 1;
-      if (y < 0) y += 1;
-      g.globalAlpha = (0.38 + 0.62 * depth) * (0.55 + 0.45 * Math.sin(t * (0.5 + depth * 1.7) + S[i + 3]));
-      const size = depth > 0.85 ? 3 : depth > 0.45 ? 2 : 1;
-      g.fillRect(x * W, y * H, size, size);
+  // Subtle hazy dust-cloud spiral wraps (broad & feathery, NOT thin neon S-curves!)
+  for (let arm = 0; arm < 2; arm++) {
+    const baseA = arm * Math.PI;
+    for (let k = 0; k < 28; k++) {
+      const f = k / 27;
+      const ang = baseA + f * 3.8;
+      const rad = 8 + f * 40;
+      const x = cx + Math.cos(ang) * rad;
+      const y = cy + Math.sin(ang) * rad;
+      const sz = 7 + f * 10;
+      const gCloud = sg.createRadialGradient(x, y, 0, x, y, sz);
+      gCloud.addColorStop(0, `rgba(${armCol[0]},${armCol[1]},${armCol[2]},${((1 - f) * 0.085).toFixed(3)})`);
+      gCloud.addColorStop(1, 'rgba(0,0,0,0)');
+      sg.fillStyle = gCloud;
+      sg.beginPath();
+      sg.arc(x, y, sz, 0, Math.PI * 2);
+      sg.fill();
     }
   }
+  return c;
+}
 
-  g.globalAlpha = 1; g.lineWidth = 2; g.lineCap = 'round';
-  for (let m = meteors.length - 1; m >= 0; m--) {
-    const k = meteors[m], step = dt * 60;
-    k.x += k.vx * step; k.y += k.vy * step; k.life -= 0.02 * step;
-    if (k.life <= 0) { meteors.splice(m, 1); continue; }
-    const tail = g.createLinearGradient(k.x, k.y, k.x - k.vx * 9, k.y - k.vy * 9);
-    tail.addColorStop(0, `rgba(238,233,220,${0.95 * k.life})`); tail.addColorStop(1, 'rgba(114,217,231,0)');
-    g.strokeStyle = tail;
-    g.beginPath(); g.moveTo(k.x, k.y); g.lineTo(k.x - k.vx * 9, k.y - k.vy * 9); g.stroke();
+const galaxySprites = [
+  makeSpiralSprite([145, 178, 255], [255, 244, 224]),
+  makeSpiralSprite([214, 176, 255], [255, 238, 222]),
+  makeSpiralSprite([255, 198, 152], [255, 248, 234])
+];
+
+let W = 1280, H = 720;
+const bgCanvas = document.createElement('canvas');
+const bgG = bgCanvas.getContext('2d');
+let S = [];
+const galaxies = [];
+const meteors = [];
+const mouse = { x: 0.5, y: 0.5, active: false };
+let lookX = 0, lookY = 0;
+
+function bakeBg() {
+  bgCanvas.width = W;
+  bgCanvas.height = H;
+  const bg = bgG.createRadialGradient(W * 0.38, H * 0.44, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.85);
+  bg.addColorStop(0.0, '#070b18');
+  bg.addColorStop(0.45, '#03050e');
+  bg.addColorStop(1.0, '#010205');
+  bgG.fillStyle = bg;
+  bgG.fillRect(0, 0, W, H);
+}
+
+function buildStars() {
+  const n = Math.max(200, Math.min(4000, Math.round(cfg.stars)));
+  S = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const z = Math.pow(Math.random(), 1.85);
+    const ci = Math.random() < 0.22 ? 0 : Math.random() < 0.52 ? 1 : Math.random() < 0.78 ? 2 : Math.random() < 0.92 ? 3 : 4;
+    const hero = z > 0.86 && Math.random() < 0.34;
+    S[i] = {
+      x: Math.random(),
+      y: Math.random(),
+      z,
+      r: hero ? (1.8 + z * 1.4) : (0.7 + z * 1.4),
+      ci,
+      col: SPECTRAL[ci],
+      hero,
+      twPhase: Math.random() * Math.PI * 2,
+      twSpeed: 0.8 + Math.random() * 2.2
+    };
   }
+}
+
+function buildGalaxies() {
+  galaxies.length = 0;
+  for (let i = 0; i < 6; i++) {
+    galaxies.push({
+      x: 0.10 + Math.random() * 0.80,
+      y: 0.12 + Math.random() * 0.76,
+      z: 0.08 + Math.random() * 0.24,
+      rx: 28 + Math.random() * 44,
+      tilt: 0.28 + Math.random() * 0.45,
+      rot: Math.random() * Math.PI,
+      si: i % galaxySprites.length,
+      alpha: 0.42 + Math.random() * 0.32
+    });
+  }
+}
+
+function launchMeteor(sx, sy) {
+  const ang = (0.35 + Math.random() * 0.45) * (Math.random() < 0.5 ? 1 : -1) + (Math.random() < 0.5 ? 0 : Math.PI);
+  const spd = 760 + Math.random() * 520;
+  meteors.push({
+    x: sx, y: sy,
+    vx: Math.cos(ang) * spd,
+    vy: Math.sin(ang) * spd * 0.65 + 180,
+    life: 0,
+    maxLife: 0.50 + Math.random() * 0.50,
+    hue: Math.random() < 0.65 ? [190, 235, 255] : [255, 224, 175]
+  });
+}
+
+function resize() {
+  W = Math.max(320, Math.round(innerWidth));
+  H = Math.max(200, Math.round(innerHeight));
+  canvas.width = W;
+  canvas.height = H;
+  bakeBg();
+}
+
+let clock = 0, nextMeteor = 2.8, lastTick = performance.now(), lastDraw = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 16.5) return;
+  lastDraw = now;
+
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+  lastTick = now;
+  clock += dt;
+
+  const tx = mouse.active ? (mouse.x - 0.5) * 2 : Math.sin(clock * 0.08) * 0.14;
+  const ty = mouse.active ? (mouse.y - 0.5) * 2 : Math.cos(clock * 0.06) * 0.11;
+  lookX += (tx - lookX) * Math.min(1, dt * 3.2);
+  lookY += (ty - lookY) * Math.min(1, dt * 3.2);
+
+  g.drawImage(bgCanvas, 0, 0);
+
+  const driftRate = (cfg.drift / 3) * 0.0042;
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+
+  // Tilted miniature spiral galaxies (fast pre-baked sprite blits!)
+  for (let i = 0; i < galaxies.length; i++) {
+    const gal = galaxies[i];
+    const gx = ((gal.x + clock * driftRate * (0.2 + gal.z) - lookX * 0.025 * gal.z) % 1 + 1) % 1;
+    const gy = ((gal.y - lookY * 0.025 * gal.z) % 1 + 1) % 1;
+    g.save();
+    g.translate(gx * W, gy * H);
+    g.rotate(gal.rot);
+    g.scale(1, gal.tilt);
+    g.globalAlpha = gal.alpha;
+    g.drawImage(galaxySprites[gal.si], -gal.rx, -gal.rx, gal.rx * 2, gal.rx * 2);
+    g.restore();
+  }
+  g.globalAlpha = 1;
+
+  // Fast starfield rendering: fillRect for tiny distant stars, sprite blits for hero diffraction stars
+  for (let i = 0; i < S.length; i++) {
+    const s = S[i];
+    const depth = 0.12 + s.z * 0.88;
+    const x = ((s.x + clock * driftRate * depth - lookX * 0.04 * depth) % 1 + 1) % 1;
+    const y = ((s.y + clock * driftRate * 0.16 * depth - lookY * 0.04 * depth) % 1 + 1) % 1;
+    const px = x * W, py = y * H;
+
+    const tw = 0.65 + 0.35 * Math.sin(clock * s.twSpeed + s.twPhase);
+    const alpha = (0.26 + s.z * 0.74) * tw;
+
+    if (s.hero) {
+      const sz = s.r * 9.5 * (0.85 + 0.15 * tw);
+      g.globalAlpha = alpha;
+      g.drawImage(heroSprites[s.ci], px - sz, py - sz, sz * 2, sz * 2);
+    } else {
+      const [r, gr, b] = s.col;
+      g.fillStyle = `rgba(${r},${gr},${b},${alpha.toFixed(2)})`;
+      g.fillRect(px - s.r * 0.5, py - s.r * 0.5, s.r, s.r);
+    }
+  }
+  g.globalAlpha = 1;
+
+  // Occasional glowing meteors
   nextMeteor -= dt;
   if (nextMeteor <= 0) {
-    if (cfg.meteors) launch(Math.random() * W, Math.random() * H * 0.5);
-    nextMeteor = 7 + Math.random() * 14;
+    if (cfg.meteors) launchMeteor(Math.random() * W * 0.85, Math.random() * H * 0.45);
+    nextMeteor = 3.5 + Math.random() * 6.5;
   }
-  requestAnimationFrame(frame);
+  for (let i = meteors.length - 1; i >= 0; i--) {
+    const m = meteors[i];
+    m.life += dt;
+    if (m.life >= m.maxLife) { meteors.splice(i, 1); continue; }
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    const fade = Math.sin((m.life / m.maxLife) * Math.PI);
+    const tx2 = m.x - m.vx * 0.15, ty2 = m.y - m.vy * 0.15;
+    const [r, gr, b] = m.hue;
+    const grad = g.createLinearGradient(m.x, m.y, tx2, ty2);
+    grad.addColorStop(0.0, `rgba(255,255,255,${(fade * 0.95).toFixed(3)})`);
+    grad.addColorStop(0.25, `rgba(${r},${gr},${b},${(fade * 0.62).toFixed(3)})`);
+    grad.addColorStop(1.0, 'rgba(0,0,0,0)');
+    g.strokeStyle = grad;
+    g.lineWidth = 2.0;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(m.x, m.y);
+    g.lineTo(tx2, ty2);
+    g.stroke();
+    g.globalAlpha = fade;
+    g.drawImage(heroSprites[0], m.x - 14, m.y - 14, 28, 28);
+    g.globalAlpha = 1;
+  }
+  g.restore();
 }
 
 addEventListener('resize', resize);
-addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; });
+addEventListener('mousemove', e => { mouse.x = e.clientX / innerWidth; mouse.y = e.clientY / innerHeight; mouse.active = true; });
 addEventListener('mouseleave', () => { mouse.active = false; });
-addEventListener('mousedown', e => launch(e.clientX, e.clientY));
+addEventListener('mousedown', e => launchMeteor(e.clientX, e.clientY));
 
 window.undertow?.on('prop', ({ name, value }) => {
   if (!(name in cfg)) return;
   cfg[name] = value;
-  if (name === 'stars') seed();
+  if (name === 'stars') buildStars();
 });
 
-seed();
 resize();
+buildStars();
+buildGalaxies();
 requestAnimationFrame(frame);
 </script>

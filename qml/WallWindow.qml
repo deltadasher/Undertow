@@ -46,9 +46,14 @@ Window {
     WebEngineView {
         id: view
         anchors.fill: parent
+        visible: win.visible
         url: win.ctl.currentUrl
         audioMuted: true
         backgroundColor: "black"
+        // Wait until WebEngine recognizes that the view is hidden before freezing it.
+        lifecycleState: win.ctl.paused && recommendedState !== WebEngineView.LifecycleState.Active
+                        ? WebEngineView.LifecycleState.Frozen
+                        : WebEngineView.LifecycleState.Active
 
         settings.showScrollBars: false
         settings.playbackRequiresUserGesture: false

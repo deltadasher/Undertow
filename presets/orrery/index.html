@@ -1,139 +1,388 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Orrery</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #080910; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #03050b; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Orrery: bodies on Keplerian orbits around a central star, each drawing a
-// fading trail; they sweep fast near the star and slow far from it. The system
-// leans toward the pointer and a click launches a comet on a long eccentric pass.
+// Orrery: 3D-tilted luminous Keplerian planetary system with a glowing coronal star,
+// phase-shaded planets (lit day hemisphere + shadow crescent), planetary rings, moons,
+// glowing orbital trails, interactive 3D pointer tilt, and curving comets on click.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
+const g = canvas.getContext('2d', { alpha: false });
 const cfg = { bodies: 8, pace: 4, rings: true };
-const TINTS = ['169,156,255', '114,217,231', '236,142,174', '238,233,220'];
-const TRAIL = 90, TILT = 0.58;
 
-let W = 0, H = 0, bodies = [], leanX = 0, leanY = 0;
-const mouse = { x: 0, y: 0, active: false };
+let W = 0, H = 0, DPR = 1;
+const stars = [];
+const bodies = [];
+const comets = [];
+const mouse = { x: 0.5, y: 0.5, active: false };
+let tiltX = 0.52, tiltY = -0.06;
 
-function makeBody(index, total, comet) {
-  const spread = total > 1 ? index / (total - 1) : 0.5;
-  const body = {
-    a: comet ? 0.55 + Math.random() * 0.4 : 0.14 + spread * 0.8,   // semi-major axis, in system radii
-    e: comet ? 0.78 + Math.random() * 0.12 : Math.random() * 0.28,
-    turn: Math.random() * 6.283,
-    anomaly: comet ? 3.4 : Math.random() * 6.283,
-    tint: comet ? 3 : index % 3,
-    size: comet ? 2 : (index % 4 === 3 ? 5 : 3.5),
-    laps: comet ? 1.6 : -1,
-    trail: [],   // positions in system radii, so a lean or resize moves the whole trail
-    ring: []
+const PALETTE = [
+  { c: [220, 175, 130], r: 3.4, ring: false, moon: false }, // Mercury-like warm stone
+  { c: [242, 198, 138], r: 5.0, ring: false, moon: false }, // Venus golden cloud
+  { c: [108, 178, 245], r: 5.4, ring: false, moon: true  }, // Earth ocean blue + moon
+  { c: [232, 122, 92],  r: 4.3, ring: false, moon: false }, // Mars ochre
+  { c: [236, 188, 134], r: 8.8, ring: false, moon: true  }, // Jupiter banded amber + moon
+  { c: [242, 214, 152], r: 7.4, ring: true,  moon: false }, // Saturn ringed gold
+  { c: [132, 224, 232], r: 6.2, ring: true,  moon: false }, // Uranus pale cyan ring
+  { c: [98, 146, 248],  r: 6.0, ring: false, moon: true  }, // Neptune deep sapphire
+  { c: [194, 178, 228], r: 3.8, ring: false, moon: false }, // Dwarf violet ice
+  { c: [238, 165, 185], r: 4.5, ring: false, moon: false }
+];
+
+function buildBodies() {
+  bodies.length = 0;
+  const count = Math.max(3, Math.round(cfg.bodies));
+  for (let i = 0; i < count; i++) {
+    const frac = (i + 1) / (count + 0.6);
+    const a = 0.14 + Math.pow(frac, 1.18) * 0.78; // normalized semi-major axis
+    const e = 0.03 + Math.random() * 0.12;
+    const p = PALETTE[i % PALETTE.length];
+    bodies.push({
+      a,
+      e,
+      rot: (i * 0.72 + Math.random() * 0.4) % (Math.PI * 2),
+      incl: (Math.random() - 0.5) * 0.18,
+      angle: Math.random() * Math.PI * 2,
+      col: p.c,
+      r: p.r * (0.9 + Math.random() * 0.25),
+      ring: p.ring,
+      moon: p.moon,
+      moonAngle: Math.random() * Math.PI * 2,
+      trail: []
+    });
+  }
+}
+
+function launchComet() {
+  const a = 0.55 + Math.random() * 0.42;
+  const e = 0.68 + Math.random() * 0.18;
+  comets.push({
+    a, e,
+    rot: Math.random() * Math.PI * 2,
+    incl: (Math.random() - 0.5) * 0.55,
+    angle: Math.PI + (Math.random() - 0.5) * 0.6,
+    life: 0,
+    maxLife: 16,
+    trail: []
+  });
+  if (comets.length > 5) comets.shift();
+}
+
+// Project 3D orbital point (ox, oy, oz) in normalized units -> screen (sx, sy, depth)
+function project(ox, oy, oz, scale) {
+  // Tilt around X (inclination view) and slight roll around Y
+  const cosX = Math.cos(tiltX), sinX = Math.sin(tiltX);
+  const cosY = Math.cos(tiltY), sinY = Math.sin(tiltY);
+
+  const x1 = ox * cosY + oz * sinY;
+  const z1 = -ox * sinY + oz * cosY;
+  const y2 = oy * cosX - z1 * sinX;
+  const z2 = oy * sinX + z1 * cosX;
+
+  const persp = 2.8 / (2.8 - z2 * 0.65);
+  return {
+    x: W * 0.5 + x1 * scale * persp,
+    y: H * 0.5 + y2 * scale * persp,
+    z: z2,
+    p: persp
   };
-  const cosT = Math.cos(body.turn), sinT = Math.sin(body.turn), minor = Math.sqrt(1 - body.e * body.e);
-  for (let k = 0; k <= 96 && !comet; k++) {
-    const E = k / 96 * 6.283, ox = body.a * (Math.cos(E) - body.e), oy = body.a * minor * Math.sin(E);
-    body.ring.push(ox * cosT - oy * sinT, (ox * sinT + oy * cosT) * TILT);
-  }
-  return body;
-}
-function seed() {
-  bodies = [];
-  for (let i = 0; i < Math.round(cfg.bodies); i++) bodies.push(makeBody(i, Math.round(cfg.bodies), false));
-}
-function resize() { W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
-
-let last = performance.now(), carry = 0;
-function advance() {
-  for (let i = bodies.length - 1; i >= 0; i--) {
-    const body = bodies[i];
-    // Mean motion follows Kepler's third law: n is proportional to a^-1.5.
-    const step = 0.006 * cfg.pace / 4 / Math.pow(body.a, 1.5);
-    body.anomaly += step;
-    if (body.laps >= 0) {
-      body.laps -= step / 6.283;
-      if (body.laps <= 0) { bodies.splice(i, 1); continue; }
-    }
-    let E = body.anomaly;   // solve Kepler's equation M = E - e sin E
-    for (let k = 0; k < 4; k++) E -= (E - body.e * Math.sin(E) - body.anomaly) / (1 - body.e * Math.cos(E));
-    const ox = body.a * (Math.cos(E) - body.e), oy = body.a * Math.sqrt(1 - body.e * body.e) * Math.sin(E);
-    const cosT = Math.cos(body.turn), sinT = Math.sin(body.turn);
-    // The orbital plane is tilted away from the viewer, hence the flattened y.
-    body.trail.push(ox * cosT - oy * sinT, (ox * sinT + oy * cosT) * TILT);
-    if (body.trail.length > TRAIL * 2) body.trail.splice(0, 2);
-  }
 }
 
+function orbitPoint(body, theta) {
+  const r = body.a * (1 - body.e * body.e) / (1 + body.e * Math.cos(theta));
+  const x0 = r * Math.cos(theta);
+  const y0 = r * Math.sin(theta);
+  const cr = Math.cos(body.rot), sr = Math.sin(body.rot);
+  const x = x0 * cr - y0 * sr;
+  const y = x0 * sr + y0 * cr;
+  const z = y0 * Math.sin(body.incl);
+  return { x, y, z, r };
+}
+
+const bgCanvas = document.createElement('canvas');
+const bgG = bgCanvas.getContext('2d');
+
+function resize() {
+  DPR = 1.0;
+  W = innerWidth;
+  H = innerHeight;
+  canvas.width = Math.round(W);
+  canvas.height = Math.round(H);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+
+  bgCanvas.width = canvas.width;
+  bgCanvas.height = canvas.height;
+  const bg = bgG.createRadialGradient(W * 0.5, H * 0.5, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+  bg.addColorStop(0.0, '#0c1120');
+  bg.addColorStop(0.45, '#050812');
+  bg.addColorStop(1.0, '#020307');
+  bgG.fillStyle = bg;
+  bgG.fillRect(0, 0, W, H);
+
+  stars.length = 0;
+  for (let i = 0; i < 200; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: 0.6 + Math.pow(Math.random(), 2.2) * 1.4,
+      a: 0.16 + Math.random() * 0.65,
+      p: Math.random() * 6.28
+    });
+  }
+}
+
+let clock = 0, lastTick = performance.now(), lastDraw = 0;
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  const tx = mouse.active ? mouse.x / W * 2 - 1 : 0, ty = mouse.active ? mouse.y / H * 2 - 1 : 0;
-  leanX += (tx - leanX) * Math.min(1, dt * 1.5); leanY += (ty - leanY) * Math.min(1, dt * 1.5);
-  for (carry += dt * 60; carry >= 1; carry -= 1) advance();   // fixed steps, whatever the refresh rate
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 16.5) return;
+  lastDraw = now;
 
-  g.fillStyle = '#080910'; g.fillRect(0, 0, W, H);
-  const radius = Math.min(W, H) * 0.47;
-  const cx = W / 2 + leanX * radius * 0.08, cy = H / 2 + leanY * radius * 0.08;
-  const halo = g.createRadialGradient(cx, cy, 0, cx, cy, radius * 0.16);
-  halo.addColorStop(0, 'rgba(233,184,114,0.55)');
-  halo.addColorStop(0.25, 'rgba(233,184,114,0.14)');
-  halo.addColorStop(1, 'rgba(233,184,114,0)');
-  g.fillStyle = halo;
-  g.fillRect(cx - radius * 0.16, cy - radius * 0.16, radius * 0.32, radius * 0.32);
-  g.fillStyle = '#eee9dc';
-  g.beginPath(); g.arc(cx, cy, 5, 0, 6.283); g.fill();
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+  lastTick = now;
+  clock += dt;
 
-  g.lineWidth = 1;
-  if (cfg.rings) {
-    g.strokeStyle = 'rgba(142,148,170,0.16)';
-    g.beginPath();
-    for (const body of bodies) {
-      const ring = body.ring;
-      for (let k = 0; k < ring.length; k += 2) {
-        if (k === 0) g.moveTo(cx + ring[0] * radius, cy + ring[1] * radius);
-        else g.lineTo(cx + ring[k] * radius, cy + ring[k + 1] * radius);
-      }
-    }
-    g.stroke();
+  // Smooth 3D orrery tilt tracking pointer
+  const targetTiltX = mouse.active ? (0.35 + mouse.y * 0.95) : (0.72 + Math.sin(clock * 0.11) * 0.12);
+  const targetTiltY = mouse.active ? ((mouse.x - 0.5) * 0.45) : (Math.cos(clock * 0.08) * 0.08);
+  tiltX += (targetTiltX - tiltX) * Math.min(1, dt * 3.5);
+  tiltY += (targetTiltY - tiltY) * Math.min(1, dt * 3.5);
+
+  g.drawImage(bgCanvas, 0, 0);
+
+  // Subtle twinkling deep-space stars
+  for (let i = 0; i < stars.length; i++) {
+    const s = stars[i];
+    const tw = 0.65 + 0.35 * Math.sin(clock * 1.4 + s.p);
+    g.fillStyle = `rgba(218, 228, 248, ${(s.a * tw).toFixed(2)})`;
+    g.fillRect(s.x, s.y, s.r, s.r);
   }
-  g.lineWidth = 2; g.lineCap = 'round';
-  for (const body of bodies) {
-    const trail = body.trail, points = trail.length / 2;
-    if (points < 2) continue;
-    // Three strokes per trail: faint tail, middle, bright head.
-    for (let part = 0; part < 3; part++) {
-      const from = Math.floor(points * part / 3), to = Math.min(points - 1, Math.floor(points * (part + 1) / 3));
-      if (to <= from) continue;
-      g.strokeStyle = `rgba(${TINTS[body.tint]},${0.1 + part * 0.25})`;
+
+  const scale = Math.min(W, H) * 0.52;
+  const paceScale = (cfg.pace / 4) * 0.35;
+
+  // Draw crisp 3D-projected Keplerian orbit guide ellipses
+  if (cfg.rings) {
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
       g.beginPath();
-      g.moveTo(cx + trail[from * 2] * radius, cy + trail[from * 2 + 1] * radius);
-      for (let k = from + 1; k <= to; k++) g.lineTo(cx + trail[k * 2] * radius, cy + trail[k * 2 + 1] * radius);
+      const segs = 96;
+      for (let s = 0; s <= segs; s++) {
+        const th = (s / segs) * Math.PI * 2;
+        const pt = orbitPoint(b, th);
+        const pr = project(pt.x, pt.y, pt.z, scale);
+        if (s === 0) g.moveTo(pr.x, pr.y); else g.lineTo(pr.x, pr.y);
+      }
+      g.strokeStyle = `rgba(${b.col[0]},${b.col[1]},${b.col[2]},0.12)`;
+      g.lineWidth = 0.9;
       g.stroke();
     }
-    g.fillStyle = `rgb(${TINTS[body.tint]})`;
-    g.beginPath();
-    g.arc(cx + trail[trail.length - 2] * radius, cy + trail[trail.length - 1] * radius, body.size, 0, 6.283);
-    g.fill();
   }
-  requestAnimationFrame(frame);
+
+  // Advance planets (Kepler's 2nd law: angular speed ~ 1 / r^2!) & collect render queue sorted by depth z
+  const queue = [{ kind: 'sun', z: 0 }];
+
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    const cur = orbitPoint(b, b.angle);
+    // Authentic Keplerian speed (faster at perihelion, slower at aphelion!)
+    const omega = paceScale * 0.22 / Math.pow(Math.max(cur.r, 0.08), 1.65);
+    b.angle += omega * dt;
+    b.moonAngle += dt * paceScale * 4.5;
+
+    const pt = orbitPoint(b, b.angle);
+    b.trail.push(pt);
+    if (b.trail.length > 52) b.trail.shift();
+
+    const pr = project(pt.x, pt.y, pt.z, scale);
+    queue.push({ kind: 'planet', body: b, pt, pr, z: pr.z });
+  }
+
+  // Advance & project glowing comets
+  for (let i = comets.length - 1; i >= 0; i--) {
+    const cm = comets[i];
+    cm.life += dt;
+    if (cm.life > cm.maxLife) { comets.splice(i, 1); continue; }
+    const cur = orbitPoint(cm, cm.angle);
+    cm.angle += (paceScale * 0.28 / Math.pow(Math.max(cur.r, 0.08), 1.65)) * dt;
+    const pt = orbitPoint(cm, cm.angle);
+    cm.trail.push(pt);
+    if (cm.trail.length > 42) cm.trail.shift();
+    const pr = project(pt.x, pt.y, pt.z, scale);
+    queue.push({ kind: 'comet', comet: cm, pt, pr, z: pr.z });
+  }
+
+  // Back-to-front painter's depth sort so foreground planets pass IN FRONT of the glowing sun!
+  queue.sort((a, b) => a.z - b.z);
+
+  const sunPr = project(0, 0, 0, scale);
+
+  for (const item of queue) {
+    if (item.kind === 'sun') {
+      // Blazing coronal central star with warm multi-layered atmospheric bloom
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      const pulse = 1.0 + Math.sin(clock * 1.9) * 0.03;
+      const haloR = scale * 0.24 * pulse;
+      const halo = g.createRadialGradient(sunPr.x, sunPr.y, scale * 0.015, sunPr.x, sunPr.y, haloR);
+      halo.addColorStop(0.0, 'rgba(255, 250, 232, 0.95)');
+      halo.addColorStop(0.16, 'rgba(255, 212, 132, 0.58)');
+      halo.addColorStop(0.42, 'rgba(255, 148, 68, 0.16)');
+      halo.addColorStop(1.0, 'rgba(0,0,0,0)');
+      g.fillStyle = halo;
+      g.beginPath();
+      g.arc(sunPr.x, sunPr.y, haloR, 0, Math.PI * 2);
+      g.fill();
+
+      // Subtle golden cross flare
+      const flareLen = scale * 0.14 * pulse;
+      const fg = g.createLinearGradient(sunPr.x - flareLen, sunPr.y, sunPr.x + flareLen, sunPr.y);
+      fg.addColorStop(0, 'rgba(0,0,0,0)');
+      fg.addColorStop(0.5, 'rgba(255, 234, 184, 0.35)');
+      fg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.strokeStyle = fg;
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(sunPr.x - flareLen, sunPr.y);
+      g.lineTo(sunPr.x + flareLen, sunPr.y);
+      g.stroke();
+
+      // Incandescent solar photosphere core
+      const sunR = Math.max(9, scale * 0.038);
+      const core = g.createRadialGradient(sunPr.x, sunPr.y, 0, sunPr.x, sunPr.y, sunR);
+      core.addColorStop(0.0, '#ffffff');
+      core.addColorStop(0.65, '#ffe8b5');
+      core.addColorStop(1.0, '#ffae52');
+      g.fillStyle = core;
+      g.beginPath();
+      g.arc(sunPr.x, sunPr.y, sunR, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    } else if (item.kind === 'planet') {
+      const { body: b, pr, pt } = item;
+      const [r, gr, bl] = b.col;
+
+      // Glowing tapered orbital ribbon trail
+      if (b.trail.length > 2) {
+        g.save();
+        g.globalCompositeOperation = 'lighter';
+        g.lineCap = 'round';
+        for (let k = 1; k < b.trail.length; k++) {
+          const frac = k / b.trail.length;
+          const p0 = project(b.trail[k - 1].x, b.trail[k - 1].y, b.trail[k - 1].z, scale);
+          const p1 = project(b.trail[k].x, b.trail[k].y, b.trail[k].z, scale);
+          g.strokeStyle = `rgba(${r},${gr},${bl},${(frac * frac * 0.45).toFixed(3)})`;
+          g.lineWidth = Math.max(0.6, b.r * 0.42 * frac * p1.p);
+          g.beginPath();
+          g.moveTo(p0.x, p0.y);
+          g.lineTo(p1.x, p1.y);
+          g.stroke();
+        }
+        g.restore();
+      }
+
+      const rad = b.r * pr.p;
+
+      // Back half of planetary ring (Saturn / Uranus style)
+      if (b.ring) {
+        g.save();
+        g.translate(pr.x, pr.y);
+        g.rotate(-0.28);
+        g.scale(1, 0.34);
+        g.strokeStyle = `rgba(${r},${gr},${bl},0.48)`;
+        g.lineWidth = rad * 0.42;
+        g.beginPath();
+        g.arc(0, 0, rad * 2.05, Math.PI, Math.PI * 2);
+        g.stroke();
+        g.restore();
+      }
+
+      // 3D sun-illuminated planetary sphere (bright day hemisphere facing sun, dark night crescent!)
+      const dxSun = sunPr.x - pr.x, dySun = sunPr.y - pr.y;
+      const dSun = Math.max(1, Math.hypot(dxSun, dySun));
+      const lx = (dxSun / dSun) * rad * 0.52;
+      const ly = (dySun / dSun) * rad * 0.52;
+
+      const sphere = g.createRadialGradient(pr.x + lx, pr.y + ly, rad * 0.08, pr.x, pr.y, rad);
+      sphere.addColorStop(0.0, `rgb(${Math.min(255, r + 55)},${Math.min(255, gr + 55)},${Math.min(255, bl + 55)})`);
+      sphere.addColorStop(0.55, `rgb(${r},${gr},${bl})`);
+      sphere.addColorStop(1.0, `rgb(${Math.round(r * 0.14)},${Math.round(gr * 0.14)},${Math.round(bl * 0.18)})`);
+
+      g.fillStyle = sphere;
+      g.beginPath();
+      g.arc(pr.x, pr.y, rad, 0, Math.PI * 2);
+      g.fill();
+
+      // Front half of planetary ring crossing over the planet
+      if (b.ring) {
+        g.save();
+        g.translate(pr.x, pr.y);
+        g.rotate(-0.28);
+        g.scale(1, 0.34);
+        g.strokeStyle = `rgba(${Math.min(255, r + 25)},${Math.min(255, gr + 25)},${Math.min(255, bl + 20)},0.62)`;
+        g.lineWidth = rad * 0.42;
+        g.beginPath();
+        g.arc(0, 0, rad * 2.05, 0, Math.PI);
+        g.stroke();
+        g.restore();
+      }
+
+      // Orbiting moon!
+      if (b.moon) {
+        const mDist = 0.036;
+        const mPr = project(pt.x + Math.cos(b.moonAngle) * mDist, pt.y + Math.sin(b.moonAngle) * mDist, pt.z, scale);
+        g.fillStyle = 'rgba(220, 228, 240, 0.85)';
+        g.beginPath();
+        g.arc(mPr.x, mPr.y, Math.max(1.3, rad * 0.24), 0, Math.PI * 2);
+        g.fill();
+      }
+    } else if (item.kind === 'comet') {
+      const { comet: cm, pr } = item;
+      const fade = Math.min(1, cm.life / 1.2) * Math.min(1, (cm.maxLife - cm.life) / 2.2);
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      for (let k = 1; k < cm.trail.length; k++) {
+        const frac = k / cm.trail.length;
+        const p0 = project(cm.trail[k - 1].x, cm.trail[k - 1].y, cm.trail[k - 1].z, scale);
+        const p1 = project(cm.trail[k].x, cm.trail[k].y, cm.trail[k].z, scale);
+        g.strokeStyle = `rgba(145, 224, 255, ${(frac * frac * 0.65 * fade).toFixed(3)})`;
+        g.lineWidth = Math.max(0.7, 3.2 * frac * p1.p);
+        g.beginPath();
+        g.moveTo(p0.x, p0.y);
+        g.lineTo(p1.x, p1.y);
+        g.stroke();
+      }
+      const coma = g.createRadialGradient(pr.x, pr.y, 0, pr.x, pr.y, 12 * pr.p);
+      coma.addColorStop(0, `rgba(255,255,255,${(0.95 * fade).toFixed(3)})`);
+      coma.addColorStop(0.4, `rgba(140,225,255,${(0.45 * fade).toFixed(3)})`);
+      coma.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = coma;
+      g.beginPath();
+      g.arc(pr.x, pr.y, 12 * pr.p, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+  }
 }
 
 addEventListener('resize', resize);
-addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; });
+addEventListener('mousemove', e => { mouse.x = e.clientX / innerWidth; mouse.y = e.clientY / innerHeight; mouse.active = true; });
 addEventListener('mouseleave', () => { mouse.active = false; });
-addEventListener('mousedown', () => {
-  if (bodies.filter(b => b.laps >= 0).length < 4) bodies.push(makeBody(0, 1, true));
-});
+addEventListener('mousedown', () => launchComet());
 
 window.undertow?.on('prop', ({ name, value }) => {
   if (!(name in cfg)) return;
   cfg[name] = value;
-  if (name === 'bodies') seed();
+  if (name === 'bodies') buildBodies();
 });
 
-seed();
 resize();
+buildBodies();
 requestAnimationFrame(frame);
 </script>

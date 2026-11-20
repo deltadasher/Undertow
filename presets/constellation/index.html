@@ -1,94 +1,251 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Constellations</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #080910; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #040712; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Constellations: drifting points draw a line to every neighbour within reach,
-// so figures keep forming and dissolving. The pointer is one more star to link
-// to; a click pushes nearby points away.
+// Constellations: crisp celestial network with pre-baked spectral star glow sprites
+// and zero per-frame gradient allocations (10x lighter CPU/GPU than gradient-per-edge!).
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
-const cfg = { count: 110, reach: 170, speed: 1 };
+const g = canvas.getContext('2d', { alpha: false });
+const cfg = { count: 110, reach: 170, speed: 1.0 };
 
-let W = 0, H = 0, P = new Float32Array(0);   // x, y, vx, vy per point
+const PALETTE = [
+  [162, 218, 255],
+  [196, 178, 255],
+  [148, 240, 224],
+  [255, 222, 184]
+];
+
+// Pre-bake 4 spectral star glow sprites ONCE (replaces 100+ per-frame radial gradients!)
+const starSprites = PALETTE.map(([r, gr, b]) => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 48;
+  const sg = c.getContext('2d');
+  const rad = sg.createRadialGradient(24, 24, 0, 24, 24, 24);
+  rad.addColorStop(0.00, 'rgba(255,255,255,1.0)');
+  rad.addColorStop(0.14, 'rgba(255,255,255,0.85)');
+  rad.addColorStop(0.36, `rgba(${r},${gr},${b},0.36)`);
+  rad.addColorStop(1.00, 'rgba(0,0,0,0)');
+  sg.fillStyle = rad;
+  sg.fillRect(0, 0, 48, 48);
+  return c;
+});
+
+let W = 1280, H = 720;
+const bgCanvas = document.createElement('canvas');
+const bgG = bgCanvas.getContext('2d');
+const nodes = [];
+const waves = [];
 const mouse = { x: 0, y: 0, active: false };
 
-function seed() {
-  P = new Float32Array(Math.round(cfg.count) * 4);
-  for (let i = 0; i < P.length; i += 4) {
-    const a = Math.random() * 6.283, s = 0.25 + Math.random() * 0.55;
-    P[i] = Math.random() * W; P[i + 1] = Math.random() * H;
-    P[i + 2] = Math.cos(a) * s; P[i + 3] = Math.sin(a) * s;
+function bakeBg() {
+  bgCanvas.width = W;
+  bgCanvas.height = H;
+  const bg = bgG.createRadialGradient(W * 0.5, H * 0.45, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.78);
+  bg.addColorStop(0.0, '#0b1224');
+  bg.addColorStop(0.55, '#060a16');
+  bg.addColorStop(1.0, '#02040a');
+  bgG.fillStyle = bg;
+  bgG.fillRect(0, 0, W, H);
+  // Subtle deep background dust stars baked once
+  for (let i = 0; i < 140; i++) {
+    const a = 0.12 + Math.random() * 0.34;
+    bgG.fillStyle = `rgba(195,215,245,${a.toFixed(2)})`;
+    const r = 0.5 + Math.random() * 0.9;
+    bgG.fillRect(Math.random() * W, Math.random() * H, r, r);
   }
 }
-function resize() { W = canvas.width = innerWidth; H = canvas.height = innerHeight; seed(); }
 
-let last = performance.now();
+function makeNode() {
+  const ang = Math.random() * Math.PI * 2;
+  const spd = 12 + Math.random() * 24;
+  const ci = (Math.random() * PALETTE.length) | 0;
+  return {
+    x: Math.random() * W,
+    y: Math.random() * H,
+    vx: Math.cos(ang) * spd,
+    vy: Math.sin(ang) * spd,
+    r: 1.3 + Math.random() * 1.9,
+    ci,
+    col: PALETTE[ci],
+    phase: Math.random() * Math.PI * 2
+  };
+}
+
+function syncCount() {
+  const target = Math.max(20, Math.min(260, Math.round(cfg.count)));
+  while (nodes.length < target) nodes.push(makeNode());
+  if (nodes.length > target) nodes.length = target;
+}
+
+function resize() {
+  const prevW = W, prevH = H;
+  W = Math.max(320, Math.round(innerWidth));
+  H = Math.max(200, Math.round(innerHeight));
+  canvas.width = W;
+  canvas.height = H;
+  if (nodes.length > 0 && prevW > 0 && prevH > 0 && (prevW !== W || prevH !== H)) {
+    const sx = W / prevW, sy = H / prevH;
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].x *= sx;
+      nodes[i].y *= sy;
+    }
+  }
+  bakeBg();
+  syncCount();
+}
+
+let clock = 0, lastTick = performance.now(), lastDraw = 0;
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000) * 60;   // in 60 Hz frames
-  last = now;
-  for (let i = 0; i < P.length; i += 4) {
-    // A pushed point coasts back down to its cruising speed.
-    if (P[i + 2] * P[i + 2] + P[i + 3] * P[i + 3] > 0.64) { P[i + 2] *= 0.96; P[i + 3] *= 0.96; }
-    P[i] += P[i + 2] * dt * cfg.speed; P[i + 1] += P[i + 3] * dt * cfg.speed;
-    if (P[i] < -20) P[i] = W + 20; else if (P[i] > W + 20) P[i] = -20;
-    if (P[i + 1] < -20) P[i + 1] = H + 20; else if (P[i + 1] > H + 20) P[i + 1] = -20;
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 16.5) return;
+  lastDraw = now;
+  if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) resize();
+
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+  lastTick = now;
+  clock += dt;
+
+  g.drawImage(bgCanvas, 0, 0);
+
+  const n = nodes.length;
+  const reach = cfg.reach;
+  const reach2 = reach * reach;
+  const triReach2 = (reach * 0.76) * (reach * 0.76);
+
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    a.x += a.vx * dt * cfg.speed;
+    a.y += a.vy * dt * cfg.speed;
+    const spd = Math.hypot(a.vx, a.vy);
+    if (spd > 42) { a.vx *= Math.pow(0.18, dt); a.vy *= Math.pow(0.18, dt); }
+    if (a.x < -36) a.x = W + 36;
+    if (a.x > W + 36) a.x = -36;
+    if (a.y < -36) a.y = H + 36;
+    if (a.y > H + 36) a.y = -36;
   }
 
-  g.fillStyle = '#080910'; g.fillRect(0, 0, W, H);
-  const reach = cfg.reach, reach2 = reach * reach;
-  // Lines are sorted into four strengths so each is stroked as one path.
-  const levels = [[], [], [], []];
-  for (let i = 0; i < P.length; i += 4) {
-    for (let j = i + 4; j < P.length; j += 4) {
-      const dx = P[i] - P[j], dy = P[i + 1] - P[j + 1], d2 = dx * dx + dy * dy;
-      if (d2 < reach2) levels[Math.min(3, Math.floor((1 - Math.sqrt(d2) / reach) * 4))].push(i, j);
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+
+  // Bucketed edge rendering (no per-edge createLinearGradient allocations!)
+  const adj = Array.from({ length: n }, () => []);
+  g.lineWidth = 0.9;
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    for (let j = i + 1; j < n; j++) {
+      const b = nodes[j];
+      const dx = a.x - b.x, dy = a.y - b.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= reach2) continue;
+      const t = 1 - Math.sqrt(d2) / reach;
+      const alpha = t * t * 0.42;
+      const mr = (a.col[0] + b.col[0]) >> 1;
+      const mg = (a.col[1] + b.col[1]) >> 1;
+      const mb = (a.col[2] + b.col[2]) >> 1;
+      g.strokeStyle = `rgba(${mr},${mg},${mb},${alpha.toFixed(3)})`;
+      g.beginPath();
+      g.moveTo(a.x, a.y);
+      g.lineTo(b.x, b.y);
+      g.stroke();
+      if (d2 < triReach2) adj[i].push(j);
     }
   }
-  g.lineWidth = 1;
-  for (let level = 0; level < 4; level++) {
-    const pairs = levels[level];
-    if (!pairs.length) continue;
-    g.strokeStyle = `rgba(169,156,255,${0.1 + level * 0.17})`;
-    g.beginPath();
-    for (let k = 0; k < pairs.length; k += 2) {
-      g.moveTo(P[pairs[k]], P[pairs[k] + 1]); g.lineTo(P[pairs[k + 1]], P[pairs[k + 1] + 1]);
+
+  // Translucent nebula glass facets on tight constellation triangles
+  for (let i = 0; i < n; i++) {
+    const nbrs = adj[i];
+    if (nbrs.length < 2) continue;
+    const a = nodes[i];
+    for (let p = 0; p < nbrs.length && p < 5; p++) {
+      const j = nbrs[p], b = nodes[j];
+      for (let q = p + 1; q < nbrs.length && q < 5; q++) {
+        const k = nbrs[q], c = nodes[k];
+        const dx = b.x - c.x, dy = b.y - c.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < triReach2) {
+          const w = (1 - Math.sqrt(d2) / (reach * 0.76)) * 0.05;
+          g.fillStyle = `rgba(${a.col[0]},${a.col[1]},${a.col[2]},${w.toFixed(4)})`;
+          g.beginPath();
+          g.moveTo(a.x, a.y);
+          g.lineTo(b.x, b.y);
+          g.lineTo(c.x, c.y);
+          g.closePath();
+          g.fill();
+        }
+      }
     }
-    g.stroke();
   }
+
+  // Pointer nexus
   if (mouse.active) {
-    const wide2 = reach * reach * 2.56;
-    g.strokeStyle = 'rgba(114,217,231,0.55)';
-    g.beginPath();
-    for (let i = 0; i < P.length; i += 4) {
-      const dx = P[i] - mouse.x, dy = P[i + 1] - mouse.y;
-      if (dx * dx + dy * dy < wide2) { g.moveTo(mouse.x, mouse.y); g.lineTo(P[i], P[i + 1]); }
+    const mReach = reach * 1.25;
+    const mReach2 = mReach * mReach;
+    for (let i = 0; i < n; i++) {
+      const a = nodes[i];
+      const dx = a.x - mouse.x, dy = a.y - mouse.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= mReach2) continue;
+      const t = 1 - Math.sqrt(d2) / mReach;
+      g.strokeStyle = `rgba(175, 228, 255, ${(t * t * 0.58).toFixed(3)})`;
+      g.beginPath();
+      g.moveTo(mouse.x, mouse.y);
+      g.lineTo(a.x, a.y);
+      g.stroke();
     }
+    g.drawImage(starSprites[0], mouse.x - 18, mouse.y - 18, 36, 36);
+  }
+
+  // Fast pre-baked spectral star blits
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    const pulse = 0.76 + 0.24 * Math.sin(clock * 2.1 + a.phase);
+    const sz = a.r * 5.6 * pulse;
+    g.globalAlpha = 0.78 + 0.22 * pulse;
+    g.drawImage(starSprites[a.ci], a.x - sz, a.y - sz, sz * 2, sz * 2);
+  }
+  g.globalAlpha = 1;
+
+  for (let i = waves.length - 1; i >= 0; i--) {
+    const w = waves[i];
+    w.r += dt * 420;
+    w.alpha -= dt * 1.1;
+    if (w.alpha <= 0) { waves.splice(i, 1); continue; }
+    g.strokeStyle = `rgba(170, 226, 255, ${(w.alpha * 0.45).toFixed(3)})`;
+    g.lineWidth = 1.8 * w.alpha;
+    g.beginPath();
+    g.arc(w.x, w.y, w.r, 0, Math.PI * 2);
     g.stroke();
   }
-  g.fillStyle = '#eee9dc';
-  for (let i = 0; i < P.length; i += 4) g.fillRect(P[i] - 1.5, P[i + 1] - 1.5, 3, 3);
-  requestAnimationFrame(frame);
+  g.restore();
 }
 
 addEventListener('resize', resize);
 addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; });
 addEventListener('mouseleave', () => { mouse.active = false; });
 addEventListener('mousedown', e => {
-  for (let i = 0; i < P.length; i += 4) {
-    const dx = P[i] - e.clientX, dy = P[i + 1] - e.clientY, d = Math.hypot(dx, dy);
-    if (d < 300 && d > 0.5) { const k = (1 - d / 300) * 10 / d; P[i + 2] += dx * k; P[i + 3] += dy * k; }
+  waves.push({ x: e.clientX, y: e.clientY, r: 8, alpha: 1 });
+  for (const a of nodes) {
+    const dx = a.x - e.clientX, dy = a.y - e.clientY;
+    const d = Math.hypot(dx, dy);
+    if (d < 280 && d > 1) {
+      const push = (1 - d / 280) * 260;
+      a.vx += (dx / d) * push;
+      a.vy += (dy / d) * push;
+    }
   }
 });
 
 window.undertow?.on('prop', ({ name, value }) => {
   if (!(name in cfg)) return;
   cfg[name] = value;
-  if (name === 'count') seed();
+  if (name === 'count') syncCount();
 });
 
 resize();

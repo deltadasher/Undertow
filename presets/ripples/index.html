@@ -1,85 +1,331 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ripples</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #06151b; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #07222c; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Ripples: a still pond in the rain. The surface is a height field stepped
-// with the wave equation at a quarter of the screen resolution, then lit from
-// its slope so crests catch the light. Moving the pointer drags a wake; a
-// click drops a stone.
+// Ripples: crystal-clear sunlit water with real 2D wave PDE simulation, organic optical
+// caustic filaments (no Voronoi turtle-shell tiles!), Fresnel sky reflection & crisp sun glints.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
-const cfg = { rain: 2, calm: 4, color: '#0d3b4a', light: '#bfeff2' };
-const SCALE = 4;
-let W = 0, H = 0, now = new Float32Array(0), old = new Float32Array(0), image = null;
-let water = [13, 59, 74], light = [191, 239, 242];
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
+const cfg = { rain: 2.0, calm: 4, color: '#0d3b4a', light: '#bfeff2' };
 
-const rgb = hex => [1, 3, 5].map(i => parseInt(String(hex).slice(i, i + 2), 16) || 0);
-function resize() {
-  W = canvas.width = Math.max(4, Math.ceil(innerWidth / SCALE)); H = canvas.height = Math.max(4, Math.ceil(innerHeight / SCALE));
-  now = new Float32Array(W * H); old = new Float32Array(W * H);
-  image = g.createImageData(W, H);
-  for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
+function hexToRgb(hex) {
+  const s = String(hex || '#0d3b4a').replace('#', '');
+  const n = parseInt(s.length === 3 ? s.replace(/(.)/g, '$1$1') : s, 16) || 0;
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
-function drop(x, y, radius, depth) {
-  const r = Math.ceil(radius);
-  for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) {
-    const px = Math.round(x) + i, py = Math.round(y) + j, d2 = i * i + j * j;
-    if (px > 0 && px < W - 1 && py > 0 && py < H - 1 && d2 <= r * r) now[py * W + px] -= depth * Math.cos(Math.sqrt(d2) / r * 1.5708);
+
+const VERT = `#version 300 es
+in vec2 p;
+out vec2 vUv;
+void main() {
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+// 2D wave equation step (stores height in R, previous height in G, encoded around 0.5)
+const SIM_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uState;
+uniform vec2 uTexel;
+uniform float uDamp;
+uniform vec3 uDrop0;
+uniform vec3 uDrop1;
+
+void main() {
+  vec2 cur = texture(uState, vUv).rg;
+  float h = cur.r;
+  float prev = cur.g;
+
+  float avg = 0.25 * (
+    texture(uState, vUv + vec2(uTexel.x, 0.0)).r +
+    texture(uState, vUv - vec2(uTexel.x, 0.0)).r +
+    texture(uState, vUv + vec2(0.0, uTexel.y)).r +
+    texture(uState, vUv - vec2(0.0, uTexel.y)).r
+  );
+
+  // Wave equation centered at 0.5 with tiny diagonal viscosity to keep ripples silky smooth
+  float diag = 0.25 * (
+    texture(uState, vUv + vec2(uTexel.x, uTexel.y)).r +
+    texture(uState, vUv + vec2(-uTexel.x, uTexel.y)).r +
+    texture(uState, vUv + vec2(uTexel.x, -uTexel.y)).r +
+    texture(uState, vUv + vec2(-uTexel.x, -uTexel.y)).r
+  );
+  float smoothAvg = mix(avg, diag, 0.18);
+  float next = 0.5 + ((smoothAvg - 0.5) * 2.0 - (prev - 0.5)) * uDamp;
+
+  // Inject zero-mean Mexican-hat ripple impulses so drops immediately form crisp rings (never flat discs!)
+  if (uDrop0.z > 0.001) {
+    vec2 d = (vUv - uDrop0.xy) * vec2(1.77, 1.0);
+    float r2 = dot(d, d) * 1450.0;
+    next += (1.0 - r2) * exp(-r2) * uDrop0.z;
   }
-}
-function step() {
-  const damp = 1 - cfg.calm * 0.0022;
-  for (let y = 1; y < H - 1; y++) {
-    for (let i = y * W + 1, end = y * W + W - 1; i < end; i++)
-      old[i] = ((now[i - 1] + now[i + 1] + now[i - W] + now[i + W]) * 0.5 - old[i]) * damp;
+  if (uDrop1.z > 0.001) {
+    vec2 d = (vUv - uDrop1.xy) * vec2(1.77, 1.0);
+    float r2 = dot(d, d) * 1350.0;
+    next += (1.0 - r2) * exp(-r2) * uDrop1.z;
   }
-  const swap = now; now = old; old = swap;
+
+  // Gentle edge absorption so waves don't harshly mirror off walls
+  float edge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+  next = mix(0.5, next, smoothstep(0.0, 0.03, edge));
+
+  fragColor = vec4(clamp(next, 0.0, 1.0), h, 0.0, 1.0);
+}`;
+
+const RENDER_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uState;
+uniform vec2 uTexel;
+uniform vec2 uRes;
+uniform float uTime;
+uniform vec3 uWaterCol;
+uniform vec3 uLightCol;
+
+// Organic optical water caustics via iterative wave-front interference (classic Dave Hoskins/Joltz)
+// Produces natural shimmering bright sunlight webs with ZERO polygonal Voronoi tile lines!
+float causticPattern(vec2 uv, float t) {
+  vec2 p = mod(uv * 6.2831853, 6.2831853) - 250.0;
+  vec2 i = p;
+  float c = 1.0;
+  float inten = 0.0048;
+  for (int n = 0; n < 4; n++) {
+    float tn = t * (1.0 - (3.2 / float(n + 1)));
+    i = p + vec2(cos(tn - i.x) + sin(tn + i.y), sin(tn - i.y) + cos(tn + i.x));
+    c += 1.0 / length(vec2(p.x / (sin(i.x + tn) / inten), p.y / (cos(i.y + tn) / inten)));
+  }
+  c /= 4.0;
+  c = 1.16 - pow(c, 1.38);
+  return clamp(pow(abs(c), 7.5), 0.0, 1.6);
 }
-function shade() {
-  const data = image.data;
-  for (let y = 1; y < H - 1; y++) {
-    for (let x = 1; x < W - 1; x++) {
-      const i = y * W + x, sx = now[i + 1] - now[i - 1], sy = now[i + W] - now[i - W];
-      // Slope toward the light brightens, slope away darkens; steep crests sparkle.
-      const lit = (sx + sy) * 0.9, spark = Math.max(0, lit - 0.35);
-      const base = 0.62 + (y / H) * 0.5 + Math.min(0.5, Math.max(-0.45, lit * 0.6));
-      const o = i * 4, s = Math.min(1, spark * spark * 6 + Math.max(0, lit) * 0.25);
-      data[o] = water[0] * base + (light[0] - water[0]) * s;
-      data[o + 1] = water[1] * base + (light[1] - water[1]) * s;
-      data[o + 2] = water[2] * base + (light[2] - water[2]) * s;
+
+void main() {
+  float aspect = uRes.x / max(uRes.y, 1.0);
+  vec2 uv = vUv;
+
+  // Heightfield gradient for smooth water surface normal
+  float hL = texture(uState, uv - vec2(uTexel.x, 0.0)).r;
+  float hR = texture(uState, uv + vec2(uTexel.x, 0.0)).r;
+  float hD = texture(uState, uv - vec2(0.0, uTexel.y)).r;
+  float hU = texture(uState, uv + vec2(0.0, uTexel.y)).r;
+
+  // Gentle ambient swell ripples so the water feels alive even between raindrops
+  float t = uTime * 0.45;
+  vec2 aspUv = vec2(uv.x * aspect, uv.y);
+  float ambX = cos(aspUv.x * 7.5 + t * 1.1 + sin(aspUv.y * 4.5 - t * 0.6)) * 0.012
+             + cos(aspUv.x * 14.0 - aspUv.y * 9.0 + t * 1.5) * 0.006;
+  float ambY = sin(aspUv.y * 8.2 - t * 0.95 + cos(aspUv.x * 5.2 + t * 0.7)) * 0.012
+             + sin(aspUv.x * 11.0 + aspUv.y * 13.0 - t * 1.3) * 0.006;
+
+  vec2 grad = vec2(hR - hL, hU - hD) * 3.4 + vec2(ambX, ambY);
+  vec3 N = normalize(vec3(-grad.x, -grad.y, 1.0));
+  vec3 V = vec3(0.0, 0.0, 1.0);
+
+  // Refracted riverbed/pool-floor coordinates with subtle chromatic dispersion
+  vec2 bedUv = aspUv * 0.85 + N.xy * 0.065;
+  float cR = causticPattern(bedUv + vec2(0.004, 0.002), t * 0.75);
+  float cG = causticPattern(bedUv, t * 0.75);
+  float cB = causticPattern(bedUv - vec2(0.004, 0.002), t * 0.75);
+  vec3 caustics = vec3(cR, cG, cB);
+
+  // Ripple lensing concentrates sunlight right along curved wave crests
+  float waveFocus = clamp((hL + hR + hD + hU - 2.0) * -2.8, 0.0, 0.85);
+
+  // Deep luminous water gradient (deeper teal-navy toward edges, clearer turquoise center)
+  vec2 centered = uv - 0.5;
+  float depthShade = 1.0 - dot(centered, centered) * 0.65;
+  vec3 deepCol = uWaterCol * vec3(0.32, 0.42, 0.50);
+  vec3 shallowCol = mix(uWaterCol * 1.25, uLightCol * 0.52, 0.35);
+  vec3 waterBody = mix(deepCol, shallowCol, clamp(depthShade, 0.0, 1.0));
+
+  // Add shimmering sunlit caustics on the waterbed
+  vec3 bedCol = waterBody + uLightCol * caustics * (0.48 + 0.32 * depthShade)
+              + uLightCol * waveFocus * 0.24;
+
+  // Dual directional sunlight specular highlights on ripple slopes
+  vec3 L1 = normalize(vec3(-0.38, 0.52, 0.76));
+  vec3 L2 = normalize(vec3(0.45, -0.35, 0.82));
+  vec3 H1 = normalize(L1 + V);
+  vec3 H2 = normalize(L2 + V);
+  float spec1 = pow(max(dot(N, H1), 0.0), 110.0) * 1.35;
+  float spec2 = pow(max(dot(N, H2), 0.0), 38.0) * 0.24;
+
+  // Subtle Fresnel sky reflection on tilted ripple faces
+  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+  vec3 skyRefl = mix(uWaterCol * 1.4, uLightCol * 0.92, 0.65);
+
+  vec3 col = mix(bedCol, skyRefl, fresnel * 0.52);
+  col += (uLightCol * 0.55 + vec3(0.45)) * spec1 + uLightCol * spec2;
+
+  // Soft vignette & clean tone mapping
+  col *= clamp(1.0 - dot(centered, centered) * 0.38, 0.66, 1.0);
+  col = col / (1.0 + col * 0.28);
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function makeProg(frag) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, frag));
+  gl.bindAttribLocation(p, 0, 'p');
+  gl.linkProgram(p);
+  return p;
+}
+
+if (gl) {
+  const pSim = makeProg(SIM_FRAG);
+  const pRender = makeProg(RENDER_FRAG);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const SIM_W = 288, SIM_H = 162;
+  const initData = new Uint8Array(SIM_W * SIM_H * 4);
+  for (let i = 0; i < initData.length; i += 4) {
+    initData[i] = 128; initData[i + 1] = 128; initData[i + 2] = 0; initData[i + 3] = 255;
+  }
+
+  function makeStateTex() {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, SIM_W, SIM_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, initData);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo };
+  }
+  let stateA = makeStateTex(), stateB = makeStateTex();
+
+  const sLoc = {
+    state: gl.getUniformLocation(pSim, 'uState'),
+    texel: gl.getUniformLocation(pSim, 'uTexel'),
+    damp:  gl.getUniformLocation(pSim, 'uDamp'),
+    d0:    gl.getUniformLocation(pSim, 'uDrop0'),
+    d1:    gl.getUniformLocation(pSim, 'uDrop1'),
+  };
+  const rLoc = {
+    state: gl.getUniformLocation(pRender, 'uState'),
+    texel: gl.getUniformLocation(pRender, 'uTexel'),
+    res:   gl.getUniformLocation(pRender, 'uRes'),
+    time:  gl.getUniformLocation(pRender, 'uTime'),
+    water: gl.getUniformLocation(pRender, 'uWaterCol'),
+    light: gl.getUniformLocation(pRender, 'uLightCol'),
+  };
+
+  function resize() {
+    canvas.width = Math.max(2, Math.round(innerWidth * 0.80));
+    canvas.height = Math.max(2, Math.round(innerHeight * 0.80));
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  const pending = [];
+  // Seed initial gentle concentric rings so frame 1 looks alive without clipping
+  pending.push([0.32, 0.56, 0.11], [0.68, 0.42, 0.09], [0.52, 0.72, 0.08]);
+
+  let lastMx = -1, lastMy = -1;
+  addEventListener('mousemove', e => {
+    const mx = e.clientX / innerWidth, my = 1.0 - e.clientY / innerHeight;
+    if (Math.hypot(mx - lastMx, my - lastMy) > 0.012) {
+      pending.push([mx, my, 0.065]);
+      lastMx = mx; lastMy = my;
     }
-  }
-  g.putImageData(image, 0, 0);
-}
+  });
+  addEventListener('mousedown', e => {
+    pending.push([e.clientX / innerWidth, 1.0 - e.clientY / innerHeight, 0.14]);
+  });
 
-let last = performance.now(), carry = 0, rainCarry = 0;
-function frame(t) {
-  const dt = Math.min(0.05, (t - last) / 1000);
-  last = t;
-  rainCarry += dt * cfg.rain;
-  while (rainCarry >= 1) { rainCarry -= 1; drop(1 + Math.random() * (W - 2), 1 + Math.random() * (H - 2), 2 + Math.random() * 2, 0.5 + Math.random() * 0.9); }
-  if (Math.random() < rainCarry) { rainCarry = 0; drop(1 + Math.random() * (W - 2), 1 + Math.random() * (H - 2), 2.5, 0.8); }
-  for (carry += dt * 60; carry >= 1; carry -= 1) step();   // fixed steps, so waves travel at one speed
-  shade();
+  function stepSim(d0, d1, damp) {
+    gl.useProgram(pSim);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, stateB.fbo);
+    gl.viewport(0, 0, SIM_W, SIM_H);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, stateA.tex);
+    gl.uniform1i(sLoc.state, 0);
+    gl.uniform2f(sLoc.texel, 1 / SIM_W, 1 / SIM_H);
+    gl.uniform1f(sLoc.damp, damp);
+    gl.uniform3f(sLoc.d0, d0[0], d0[1], d0[2]);
+    gl.uniform3f(sLoc.d1, d1[0], d1[1], d1[2]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const tmp = stateA; stateA = stateB; stateB = tmp;
+  }
+
+  // Pre-warm wave rings slightly
+  for (let i = 0; i < 18; i++) {
+    const a = pending.length ? pending.shift() : [0, 0, 0];
+    stepSim(a, [0, 0, 0], 0.985);
+  }
+
+  let clock = 0, rainAcc = 0, lastTick = performance.now(), lastDraw = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) { lastTick = now; return; }
+    if (now - lastDraw < 16.5) return;
+    lastDraw = now;
+
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+    lastTick = now;
+    clock += dt;
+
+    rainAcc += dt * cfg.rain;
+    while (rainAcc >= 1.0) {
+      rainAcc -= 1.0;
+      pending.push([0.08 + Math.random() * 0.84, 0.08 + Math.random() * 0.84, 0.07 + Math.random() * 0.055]);
+    }
+
+    // Damping controlled cleanly by `calm` prop (1 = long lingering ripples, 10 = quick calm)
+    const damp = 0.994 - (cfg.calm - 1) * 0.0055;
+    const d0 = pending.length ? pending.shift() : [0, 0, 0];
+    const d1 = pending.length ? pending.shift() : [0, 0, 0];
+    stepSim(d0, d1, damp);
+
+    const wCol = hexToRgb(cfg.color);
+    const lCol = hexToRgb(cfg.light);
+    gl.useProgram(pRender);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, stateA.tex);
+    gl.uniform1i(rLoc.state, 0);
+    gl.uniform2f(rLoc.texel, 1 / SIM_W, 1 / SIM_H);
+    gl.uniform2f(rLoc.res, canvas.width, canvas.height);
+    gl.uniform1f(rLoc.time, clock);
+    gl.uniform3f(rLoc.water, wCol[0], wCol[1], wCol[2]);
+    gl.uniform3f(rLoc.light, lCol[0], lCol[1], lCol[2]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
   requestAnimationFrame(frame);
 }
 
-addEventListener('resize', resize);
-addEventListener('mousemove', e => drop(e.clientX / SCALE, e.clientY / SCALE, 2.5, 0.35));
-addEventListener('mousedown', e => drop(e.clientX / SCALE, e.clientY / SCALE, 7, 2.2));
-
-window.undertow?.on('prop', ({ name, value }) => {
-  if (!(name in cfg)) return;
-  cfg[name] = value;
-  if (name === 'color') water = rgb(value);
-  if (name === 'light') light = rgb(value);
-});
-
-resize();
-requestAnimationFrame(frame);
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'color' || name === 'light') cfg[name] = String(value);
+    else if (name in cfg) cfg[name] = Number(value);
+  });
+}
 </script>

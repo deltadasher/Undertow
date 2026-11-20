@@ -1,168 +1,346 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Snow</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1024; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0a1024; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Snow: three depth layers of flakes, wind you can push around with the
-// pointer, and drifts that build up along the bottom edge. Click to kick a drift.
+// Snow: serene moonlit winter alpine night with cached frosted mountain silhouettes,
+// crisp crescent moon (no blurry grey smudge!), pre-baked bokeh snowflake sprites,
+// swirling gusts, and soft accumulating snowdrifts.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
+const ctx = canvas.getContext('2d', { alpha: false });
 const cfg = { density: 350, wind: 0.6, settle: true, tint: '#e4ecff', sky: '#0a1024' };
 
-const COL = 4;                 // width of one drift column in px
-let W = 0, H = 0, flakes = [], pile = new Float32Array(1), sky = null;
-let gust = 0;
-const mouse = { x: -1e5, y: -1e5, px: 0, active: false };
-
-function makeFlake(fromTop) {
-  const z = Math.random();     // 0 = far, 1 = near
-  return {
-    x: Math.random() * W,
-    y: fromTop ? -8 : Math.random() * H,
-    z, r: 0.7 + z * 2.4,
-    fall: 18 + z * 75,
-    phase: Math.random() * 6.283, sway: 0.5 + Math.random() * 1.5,
-    kx: 0, ky: 0,              // leftover impulse from a kick
-  };
+function hexToRgb(hex) {
+  const s = String(hex || '#0a1024').replace('#', '');
+  const n = parseInt(s.length === 3 ? s.replace(/(.)/g, '$1$1') : s, 16) || 0;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function srnd(seed) {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
 }
 
-function fit() {
-  while (flakes.length < cfg.density) flakes.push(makeFlake(false));
-  flakes.length = Math.min(flakes.length, Math.max(cfg.density, 0));
+let W = 1280, H = 720;
+const bgCanvas = document.createElement('canvas');
+const bgCtx = bgCanvas.getContext('2d');
+
+// Two pre-baked snowflake sprites: crisp sharp mid-ground flake + creamy bokeh foreground flake
+const crispSprite = document.createElement('canvas');
+const bokehSprite = document.createElement('canvas');
+crispSprite.width = crispSprite.height = 32;
+bokehSprite.width = bokehSprite.height = 48;
+
+function bakeSprites() {
+  const [r, g, b] = hexToRgb(cfg.tint);
+  const c1 = crispSprite.getContext('2d');
+  c1.clearRect(0, 0, 32, 32);
+  const gr1 = c1.createRadialGradient(16, 16, 0, 16, 16, 15);
+  gr1.addColorStop(0.0, `rgba(255,255,255,1)`);
+  gr1.addColorStop(0.42, `rgba(${r},${g},${b},0.9)`);
+  gr1.addColorStop(0.78, `rgba(${r},${g},${b},0.22)`);
+  gr1.addColorStop(1.0, `rgba(${r},${g},${b},0)`);
+  c1.fillStyle = gr1;
+  c1.fillRect(0, 0, 32, 32);
+
+  const c2 = bokehSprite.getContext('2d');
+  c2.clearRect(0, 0, 48, 48);
+  const gr2 = c2.createRadialGradient(24, 24, 0, 24, 24, 23);
+  gr2.addColorStop(0.0, `rgba(${r},${g},${b},0.72)`);
+  gr2.addColorStop(0.55, `rgba(${r},${g},${b},0.34)`);
+  gr2.addColorStop(0.85, `rgba(${r},${g},${b},0.08)`);
+  gr2.addColorStop(1.0, `rgba(${r},${g},${b},0)`);
+  c2.fillStyle = gr2;
+  c2.fillRect(0, 0, 48, 48);
 }
 
-function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  W = innerWidth; H = innerHeight;
-  canvas.width = W * dpr; canvas.height = H * dpr;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  pile = new Float32Array(Math.ceil(W / COL) + 1);
-  sky = null;
-  flakes = [];
-  fit();
-}
-
-function shade(hex, f) {       // scale a #rrggbb colour's brightness
-  const n = parseInt(hex.slice(1), 16);
-  const ch = s => Math.max(0, Math.min(255, Math.round(((n >> s) & 255) * f + (f > 1 ? 18 * (f - 1) : 0))));
-  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
-}
-
-function drawSky() {
-  if (!sky) {
-    sky = g.createLinearGradient(0, 0, 0, H);
-    sky.addColorStop(0, shade(cfg.sky, 0.55));
-    sky.addColorStop(0.7, cfg.sky);
-    sky.addColorStop(1, shade(cfg.sky, 1.9));
+function drawAlpinePine(g, x, baseY, h, seed) {
+  const w = h * (0.25 + srnd(seed + 1) * 0.12);
+  const tiers = Math.max(4, Math.floor(h / 10));
+  g.beginPath();
+  g.moveTo(x, baseY - h);
+  for (let i = 1; i <= tiers; i++) {
+    const f = i / tiers;
+    const bw = w * Math.pow(f, 0.8) * (0.78 + srnd(seed + i * 3.1) * 0.38);
+    const by = baseY - h * (1 - f * 0.92);
+    g.lineTo(x + bw, by + 2);
+    if (i < tiers) g.lineTo(x + bw * 0.45, by + 0.5);
   }
-  g.fillStyle = sky;
+  g.lineTo(x + w * 0.92, baseY + 60);
+  g.lineTo(x - w * 0.92, baseY + 60);
+  for (let i = tiers; i >= 1; i--) {
+    const f = i / tiers;
+    const bw = w * Math.pow(f, 0.8) * (0.78 + srnd(seed + i * 7.3) * 0.38);
+    const by = baseY - h * (1 - f * 0.92);
+    if (i < tiers) g.lineTo(x - bw * 0.45, by + 0.5);
+    g.lineTo(x - bw, by + 2);
+  }
+  g.closePath();
+  g.fill();
+}
+
+function bakeBackground() {
+  bgCanvas.width = W;
+  bgCanvas.height = H;
+  const g = bgCtx;
+  const [sr, sg, sb] = hexToRgb(cfg.sky);
+  const [tr, tg, tb] = hexToRgb(cfg.tint);
+
+  // Rich winter twilight sky gradient
+  const grad = g.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0.00, `rgb(${Math.max(2, (sr * 0.45) | 0)}, ${Math.max(4, (sg * 0.48) | 0)}, ${Math.max(10, (sb * 0.55) | 0)})`);
+  grad.addColorStop(0.50, `rgb(${sr}, ${sg}, ${sb})`);
+  grad.addColorStop(0.82, `rgb(${Math.min(255, (sr + 22) | 0)}, ${Math.min(255, (sg + 32) | 0)}, ${Math.min(255, (sb + 48) | 0)})`);
+  grad.addColorStop(1.00, `rgb(${Math.min(255, (sr + 10) | 0)}, ${Math.min(255, (sg + 16) | 0)}, ${Math.min(255, (sb + 28) | 0)})`);
+  g.fillStyle = grad;
   g.fillRect(0, 0, W, H);
-}
 
-function settleAt(x, amount) {
-  const i = Math.max(0, Math.min(pile.length - 1, Math.round(x / COL)));
-  pile[i] += amount;
-}
-
-function relaxPile() {
-  // Snow slides sideways when a column gets much taller than its neighbour.
-  const maxSlope = 1.6;
-  for (let i = 0; i < pile.length - 1; i++) {
-    const d = pile[i] - pile[i + 1];
-    if (d > maxSlope) { const m = (d - maxSlope) / 2; pile[i] -= m; pile[i + 1] += m; }
-    else if (d < -maxSlope) { const m = (-d - maxSlope) / 2; pile[i] += m; pile[i + 1] -= m; }
-  }
-  // Slow melt once drifts get tall, so they never swallow the screen.
-  let peak = 0;
-  for (let i = 0; i < pile.length; i++) if (pile[i] > peak) peak = pile[i];
-  if (peak > H * 0.16) for (let i = 0; i < pile.length; i++) pile[i] *= 0.999;
-}
-
-function kick(x, y) {
-  gust += (x < W / 2 ? 1 : -1) * 220;
-  const reach = 140;
-  for (let i = Math.max(0, Math.floor((x - reach) / COL)); i < Math.min(pile.length, (x + reach) / COL); i++) {
-    const px = i * COL, falloff = 1 - Math.abs(px - x) / reach;
-    const taken = pile[i] * 0.8 * falloff;
-    pile[i] -= taken;
-    for (let n = 0; n < taken / 3 && flakes.length < cfg.density * 2; n++) {
-      const f = makeFlake(true);
-      f.x = px + Math.random() * COL; f.y = H - pile[i] - Math.random() * taken;
-      f.kx = (px - x) * 3 + (Math.random() - 0.5) * 200;
-      f.ky = -(200 + Math.random() * 350) * falloff;
-      flakes.push(f);
-    }
-  }
-}
-
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  const t = now / 1000;
-  gust *= Math.pow(0.25, dt);
-  const wind = cfg.wind * 40 + gust;
-
-  drawSky();
-  g.fillStyle = cfg.tint;
-  for (let i = flakes.length - 1; i >= 0; i--) {
-    const f = flakes[i];
-    f.kx *= Math.pow(0.08, dt); f.ky *= Math.pow(0.08, dt);
-    f.x += (wind * (0.35 + f.z) + Math.sin(t * f.sway + f.phase) * 14 * f.z + f.kx) * dt;
-    f.y += (f.fall + f.ky) * dt;
-
-    if (mouse.active) {        // flakes part around the pointer
-      const dx = f.x - mouse.x, dy = f.y - mouse.y, d2 = dx * dx + dy * dy;
-      if (d2 < 8100 && d2 > 1) { const k = (1 - d2 / 8100) * 260 * dt / Math.sqrt(d2); f.x += dx * k; f.y += dy * k; }
-    }
-    if (f.x < -10) f.x += W + 20; else if (f.x > W + 10) f.x -= W + 20;
-
-    const ground = H - (cfg.settle ? pile[Math.max(0, Math.min(pile.length - 1, Math.round(f.x / COL)))] : 0);
-    if (f.y >= ground) {
-      if (cfg.settle && f.z > 0.35) settleAt(f.x, f.r * 0.9);
-      if (flakes.length > cfg.density) { flakes.splice(i, 1); continue; }
-      flakes[i] = makeFlake(true);
-      continue;
-    }
-    g.globalAlpha = 0.25 + f.z * 0.7;
-    g.beginPath();
-    g.arc(f.x, f.y, f.r, 0, 6.283);
-    g.fill();
+  // Subtle winter stars in upper sky
+  g.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.55)`;
+  for (let i = 0; i < 85; i++) {
+    const x = srnd(i * 4.3) * W;
+    const y = srnd(i * 6.7) * H * 0.52;
+    const r = 0.6 + srnd(i * 9.1) * 1.1;
+    g.globalAlpha = 0.18 + srnd(i * 11.3) * 0.52;
+    g.fillRect(x, y, r, r);
   }
   g.globalAlpha = 1;
 
-  if (cfg.settle) {
-    relaxPile();
-    g.beginPath();
-    g.moveTo(0, H);
-    for (let i = 0; i < pile.length; i++) g.lineTo(i * COL, H - pile[i]);
-    g.lineTo(W, H);
-    g.closePath();
-    g.fill();
+  // Crisp glowing winter crescent moon (clean & atmospheric, NOT a blurry grey smudge!)
+  const mx = W * 0.78, my = H * 0.19;
+  const moonR = Math.min(W, H) * 0.028;
+  const halo = g.createRadialGradient(mx, my, moonR * 0.4, mx, my, H * 0.34);
+  halo.addColorStop(0.0, `rgba(${tr}, ${tg}, ${tb}, 0.20)`);
+  halo.addColorStop(0.28, `rgba(${tr}, ${tg}, ${tb}, 0.07)`);
+  halo.addColorStop(1.0, `rgba(${tr}, ${tg}, ${tb}, 0)`);
+  g.fillStyle = halo;
+  g.fillRect(0, 0, W, H);
+
+  // Draw crisp crescent onto tiny scratch canvas so destination-out cleanly carves the crescent
+  const mc = document.createElement('canvas');
+  mc.width = mc.height = Math.ceil(moonR * 3);
+  const mg = mc.getContext('2d');
+  const cx = mc.width * 0.5, cy = mc.height * 0.5;
+  mg.fillStyle = '#f8fbff';
+  mg.beginPath(); mg.arc(cx, cy, moonR, 0, Math.PI * 2); mg.fill();
+  mg.globalCompositeOperation = 'destination-out';
+  mg.beginPath(); mg.arc(cx - moonR * 0.44, cy - moonR * 0.18, moonR * 0.88, 0, Math.PI * 2); mg.fill();
+  g.drawImage(mc, mx - cx, my - cy);
+
+  // Far misty snow-capped alpine range
+  g.fillStyle = `rgba(${Math.min(255, sr + 28)}, ${Math.min(255, sg + 40)}, ${Math.min(255, sb + 58)}, 0.55)`;
+  g.beginPath();
+  g.moveTo(0, H);
+  for (let x = 0; x <= W; x += 14) {
+    const nx = x / W;
+    const peak = Math.abs(Math.sin(nx * 5.2 + 0.4)) * 0.11 + Math.abs(Math.sin(nx * 11.4 + 2.1)) * 0.045;
+    g.lineTo(x, H * (0.76 - peak));
   }
-  requestAnimationFrame(frame);
+  g.lineTo(W, H);
+  g.closePath();
+  g.fill();
+
+  // Mid winter ridge + distant frosted pines
+  g.fillStyle = `rgb(${Math.min(255, sr + 10)}, ${Math.min(255, sg + 18)}, ${Math.min(255, sb + 32)})`;
+  g.beginPath();
+  g.moveTo(0, H);
+  for (let x = 0; x <= W; x += 16) {
+    const nx = x / W;
+    const y = H * 0.80 - Math.sin(nx * 3.8 + 1.1) * H * 0.048 - Math.cos(nx * 8.2) * H * 0.018;
+    g.lineTo(x, y);
+  }
+  g.lineTo(W, H);
+  g.closePath();
+  g.fill();
+
+  for (let i = 0; i < 42; i++) {
+    const x = (i / 41) * W + (srnd(i * 13) - 0.5) * 28;
+    const y = H * 0.82 - Math.sin((x / W) * 3.8 + 1.1) * H * 0.042;
+    drawAlpinePine(g, x, y + 18, H * (0.065 + srnd(i * 19) * 0.065), i * 17.3);
+  }
+
+  // Soft snowy valley haze
+  const mist = g.createLinearGradient(0, H * 0.72, 0, H * 0.96);
+  mist.addColorStop(0, `rgba(${tr},${tg},${tb},0)`);
+  mist.addColorStop(0.6, `rgba(${tr},${tg},${tb},0.10)`);
+  mist.addColorStop(1, `rgba(${tr},${tg},${tb},0.18)`);
+  g.fillStyle = mist;
+  g.fillRect(0, H * 0.72, W, H * 0.28);
+
+  // Foreground dark winter evergreen silhouettes rooted cleanly into the snow bank
+  g.fillStyle = `rgb(${Math.max(4, (sr * 0.55) | 0)}, ${Math.max(8, (sg * 0.65) | 0)}, ${Math.max(16, (sb * 0.78) | 0)})`;
+  for (let i = 0; i < 24; i++) {
+    const x = (i / 23) * W + (srnd(i * 29) - 0.5) * 44;
+    const edgeBoost = 0.6 + 0.7 * Math.abs((x / W) - 0.5) * 2;
+    drawAlpinePine(g, x, H * 0.97, H * (0.09 + srnd(i * 37) * 0.10) * edgeBoost, i * 41.1 + 80);
+  }
 }
 
+let flakes = [];
+let driftBins = new Float32Array(128);
+
+function spawnFlake(initial) {
+  // 3 depth strata: far dust, crisp mid flakes, soft foreground bokeh flakes
+  const r = Math.random();
+  const layer = r < 0.50 ? 0 : (r < 0.88 ? 1 : 2);
+  const z = layer === 0 ? (0.35 + Math.random() * 0.35)
+          : layer === 1 ? (0.72 + Math.random() * 0.45)
+          : (1.25 + Math.random() * 0.65);
+  return {
+    x: Math.random() * W,
+    y: initial ? Math.random() * H : -20 - Math.random() * 40,
+    z,
+    layer,
+    swayAmp: 12 + Math.random() * 24,
+    swayFreq: 0.5 + Math.random() * 1.1,
+    ph: Math.random() * Math.PI * 2,
+    alpha: layer === 0 ? (0.32 + Math.random() * 0.32)
+         : layer === 1 ? (0.68 + Math.random() * 0.30)
+         : (0.45 + Math.random() * 0.35)
+  };
+}
+
+function syncFlakes() {
+  const target = Math.max(50, Math.min(1500, Math.round(cfg.density)));
+  while (flakes.length < target) flakes.push(spawnFlake(true));
+  if (flakes.length > target) flakes.length = target;
+}
+
+function resetDrifts() {
+  for (let i = 0; i < driftBins.length; i++) {
+    const t = i / (driftBins.length - 1);
+    driftBins[i] = 16 + Math.sin(t * 7.5 + 0.6) * 7 + Math.cos(t * 14.0) * 3;
+  }
+}
+
+function resize() {
+  const prevW = W, prevH = H;
+  W = Math.max(320, Math.round(innerWidth));
+  H = Math.max(200, Math.round(innerHeight));
+  canvas.width = W;
+  canvas.height = H;
+  if (flakes.length > 0 && prevW > 0 && prevH > 0 && (prevW !== W || prevH !== H)) {
+    const sx = W / prevW, sy = H / prevH;
+    for (let i = 0; i < flakes.length; i++) {
+      flakes[i].x *= sx;
+      flakes[i].y *= sy;
+    }
+  }
+  bakeSprites();
+  bakeBackground();
+  resetDrifts();
+  syncFlakes();
+}
+resize();
 addEventListener('resize', resize);
+
+let mouse = { x: W * 0.5, y: H * 0.5, vx: 0, active: false };
 addEventListener('mousemove', e => {
-  if (mouse.active) gust += (e.clientX - mouse.px) * 0.6;   // dragging the pointer stirs the wind
-  mouse.x = e.clientX; mouse.y = e.clientY; mouse.px = e.clientX; mouse.active = true;
+  mouse.vx = Math.max(-20, Math.min(20, (e.clientX - mouse.x) * 0.35));
+  mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
 });
 addEventListener('mouseleave', () => { mouse.active = false; });
-addEventListener('mousedown', e => kick(e.clientX, e.clientY));
 
-window.undertow?.on('prop', ({ name, value }) => {
-  if (!(name in cfg)) return;
-  cfg[name] = value;
-  if (name === 'density') fit();
-  if (name === 'sky') { sky = null; document.body.style.background = value; }
-  if (name === 'settle' && !value) pile.fill(0);
-});
+let clock = 0, lastTick = performance.now(), lastDraw = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 16.5) return;
+  lastDraw = now;
+  if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) resize();
 
-resize();
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+  lastTick = now;
+  clock += dt;
+  mouse.vx *= 0.92;
+
+  ctx.drawImage(bgCanvas, 0, 0);
+
+  // Subtle swirling wind gust modulation
+  const gust = cfg.wind * 32 + Math.sin(clock * 0.35) * 14 * (0.4 + Math.abs(cfg.wind) * 0.35);
+
+  for (let i = 0; i < flakes.length; i++) {
+    const f = flakes[i];
+    const vy = (28 + 42 * f.z);
+    const vx = gust * (0.45 + 0.65 * f.z) + Math.sin(clock * f.swayFreq + f.ph) * f.swayAmp;
+
+    let mxPush = 0;
+    if (mouse.active) {
+      const dx = f.x - mouse.x, dy = f.y - mouse.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 22500) mxPush = mouse.vx * (1 - Math.sqrt(d2) / 150) * 18;
+    }
+
+    f.x += (vx + mxPush) * dt;
+    f.y += vy * dt;
+
+    if (f.x < -28) f.x += W + 56;
+    if (f.x > W + 28) f.x -= W + 56;
+
+    const bin = Math.max(0, Math.min(driftBins.length - 1, Math.floor((f.x / W) * driftBins.length)));
+    const floorY = cfg.settle ? (H - driftBins[bin]) : (H + 20);
+    if (f.y >= floorY) {
+      if (cfg.settle && driftBins[bin] < H * 0.14) {
+        driftBins[bin] += 0.22;
+        if (bin > 0) driftBins[bin - 1] += 0.11;
+        if (bin < driftBins.length - 1) driftBins[bin + 1] += 0.11;
+      }
+      f.y = -18 - Math.random() * 24;
+      f.x = Math.random() * W;
+    }
+
+    ctx.globalAlpha = f.alpha;
+    if (f.layer === 2) {
+      const sz = 9 * f.z;
+      ctx.drawImage(bokehSprite, f.x - sz, f.y - sz, sz * 2, sz * 2);
+    } else {
+      const sz = (f.layer === 0 ? 3.2 : 5.4) * f.z;
+      ctx.drawImage(crispSprite, f.x - sz, f.y - sz, sz * 2, sz * 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Soft snowdrift bank along the bottom when `settle` is enabled
+  if (cfg.settle) {
+    // Smooth adjacent bins gently so snowdrifts stay pillowy
+    for (let i = 1; i < driftBins.length - 1; i++) {
+      driftBins[i] = driftBins[i] * 0.94 + (driftBins[i - 1] + driftBins[i + 1]) * 0.03;
+    }
+    const [tr, tg, tb] = hexToRgb(cfg.tint);
+    const driftGrad = ctx.createLinearGradient(0, H - H * 0.14, 0, H);
+    driftGrad.addColorStop(0.0, `rgba(${tr}, ${tg}, ${tb}, 0.92)`);
+    driftGrad.addColorStop(0.45, `rgba(${Math.max(0, tr - 38)}, ${Math.max(0, tg - 32)}, ${Math.max(0, tb - 18)}, 0.96)`);
+    driftGrad.addColorStop(1.0, `rgba(${Math.max(0, tr - 75)}, ${Math.max(0, tg - 64)}, ${Math.max(0, tb - 42)}, 1.0)`);
+
+    ctx.fillStyle = driftGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let i = 0; i < driftBins.length; i++) {
+      const x = (i / (driftBins.length - 1)) * W;
+      ctx.lineTo(x, H - driftBins[i]);
+    }
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
 requestAnimationFrame(frame);
+
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'settle') cfg.settle = Boolean(value);
+    else if (name === 'tint' || name === 'sky') {
+      cfg[name] = String(value);
+      bakeSprites();
+      bakeBackground();
+    } else if (name in cfg) {
+      cfg[name] = Number(value);
+      if (name === 'density') syncFlakes();
+    }
+  });
+}
 </script>

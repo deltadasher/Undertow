@@ -1,85 +1,289 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aurora</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #080910; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #02050d; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Aurora: two slow curtains over a few fixed stars. The curtains lift toward
-// the pointer and a click sends a surge of light through them. Painted at
-// quarter resolution and scaled up by the page, which is also what makes it soft.
+// Aurora: Nordic arctic aurora borealis with sinuous volumetric folded ribbons
+// (vivid emerald lower hem -> cyan mid -> crimson-violet crown), crisp jagged
+// alpine mountains, starry sky, and shimmering dark fjord water reflection.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
 const cfg = { glow: 60, pace: 4, stars: true };
-const SCALE = 4;
 
-let W = 0, H = 0, clock = 0, surge = 0;
-const mouse = { x: 0, active: false };
-const stars = [];
-for (let i = 0; i < 90; i++) stars.push(Math.random(), Math.random() * 0.75, 0.25 + Math.random() * 0.6);
+const VERT = `#version 300 es
+in vec2 p;
+out vec2 vUv;
+void main() {
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
 
-function resize() {
-  W = canvas.width = Math.max(1, Math.ceil(innerWidth / SCALE));
-  H = canvas.height = Math.max(1, Math.ceil(innerHeight / SCALE));
+const FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uGlow;
+uniform float uStars;
+uniform vec2 uMouse;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
 
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  clock += dt * cfg.pace / 4;
-  surge = Math.max(0, surge - dt / 2.6);
-  const t = clock, lit = surge * surge * (3 - 2 * surge);
+vec2 hash22(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
+}
 
-  g.globalCompositeOperation = 'source-over';
-  const night = g.createLinearGradient(0, 0, 0, H);
-  night.addColorStop(0, '#05060b'); night.addColorStop(1, '#080910');
-  g.globalAlpha = 1; g.fillStyle = night; g.fillRect(0, 0, W, H);
-  if (cfg.stars) {
-    g.fillStyle = '#eee9dc';
-    for (let i = 0; i < stars.length; i += 3) {
-      g.globalAlpha = stars[i + 2];
-      g.fillRect(stars[i] * W, stars[i + 1] * H, 1, 1);
-    }
-    g.globalAlpha = 1;
+// Fast smooth triangular wave noise for silky folded aurora curtains (Nimitz-inspired)
+float tri(float x) { return clamp(abs(fract(x) - 0.5), 0.01, 0.49); }
+vec2 tri2(vec2 p) { return vec2(tri(p.x) + tri(p.y), tri(p.y + tri(p.x))); }
+
+mat2 rot(float a) {
+  float c = cos(a), s = sin(a);
+  return mat2(c, -s, s, c);
+}
+
+float triNoise2d(vec2 p, float t) {
+  float z = 1.8;
+  float z2 = 2.5;
+  float rz = 0.0;
+  p *= rot(p.x * 0.055);
+  vec2 bp = p;
+  for (int i = 0; i < 4; i++) {
+    vec2 dg = tri2(bp * 1.85) * 0.75;
+    dg *= rot(t * 0.45);
+    p -= dg / z2;
+    bp *= 1.3;
+    z2 *= 0.45;
+    z *= 0.42;
+    p *= 1.21 + (rz - 1.0) * 0.02;
+    rz += tri(p.x + tri(p.y)) * z;
+    p *= -mat2(0.95534, 0.29552, -0.29552, 0.95534);
+  }
+  return clamp(1.0 / pow(rz * 28.0, 1.3), 0.0, 0.55);
+}
+
+// Volumetric folded aurora curtains along perspective sky ray (18 fast steps)
+vec3 evalAurora(vec3 rd, float t, float glowAmt) {
+  vec3 col = vec3(0.0);
+  vec3 avgCol = vec3(0.0);
+  // Full-step interleaved gradient jitter eliminates horizontal altitude slice banding!
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+
+  for (int i = 0; i < 22; i++) {
+    float fi = float(i) + dither;
+    // Perspective altitude slices sweeping overhead from horizon to zenith
+    float pt = (0.85 + pow(max(fi, 0.001), 1.32) * 0.019) / max(rd.y * 2.1 + 0.34, 0.08);
+    vec2 p = rd.xz * pt;
+    p.x += sin(p.y * 0.55 + t * 0.22) * 0.65;
+    p.y -= t * 0.16;
+
+    // Sculpt distinct sinuous sweeping ribbons
+    float rzt = triNoise2d(p * 0.52, t * 0.65);
+    float bandMask = smoothstep(0.04, 0.26, rzt);
+
+    // Classic altitude spectrum: vivid electric emerald base -> cyan mid -> magenta/violet crown
+    float alt = clamp(fi / 22.0, 0.0, 0.999);
+    vec3 baseGreen = vec3(0.06, 0.98, 0.56);
+    vec3 midTeal   = vec3(0.10, 0.80, 0.94);
+    vec3 topViolet = vec3(0.72, 0.16, 0.84);
+    vec3 topRed    = vec3(0.90, 0.15, 0.38);
+
+    vec3 c = mix(baseGreen, midTeal, smoothstep(0.12, 0.52, alt));
+    c = mix(c, mix(topViolet, topRed, 0.35 + 0.35 * sin(p.x * 0.8 + t * 0.3)), smoothstep(0.45, 0.95, alt));
+
+    float verticalEnv = smoothstep(0.0, 0.14, alt) * pow(max(1.0 - alt, 0.001), 1.15);
+    vec3 sampleCol = c * rzt * bandMask * verticalEnv;
+    avgCol = mix(avgCol, sampleCol, 0.5);
+    col += avgCol * exp2(-fi * 0.040 - 1.38) * 0.48;
   }
 
-  g.globalCompositeOperation = 'lighter';
-  const px = mouse.active ? mouse.x / SCALE : -1e6;
-  const strength = cfg.glow / 100 * (1 + lit * 0.9);
-  // Each curtain is a row of narrow columns: brightest at the hem and fading
-  // upward from green through cyan to rose. Neighbouring columns differ in
-  // height and brightness, which is what reads as rays.
-  for (let c = 0; c < 2; c++) {
-    const base = H * (0.56 + c * 0.14), k = 0.013 + c * 0.006;
-    for (let x = 0; x < W; x += 2) {
-      const lift = Math.exp(-Math.pow((x - px) / (W * 0.1), 2));
-      const hem = base + Math.sin(x * k + t * (0.19 + c * 0.07) + c * 2.1) * H * 0.075
-                + Math.sin(x * k * 2.7 - t * 0.27) * H * 0.03 - lift * H * 0.05;
-      const ray = 0.55 + 0.45 * Math.sin(x * 0.31 + t * 0.9 + c * 1.3) * Math.sin(x * 0.047 - t * 0.35 + c);
-      const tall = H * (0.2 + 0.2 * ray + 0.08 * lift + lit * 0.08);
-      const alpha = Math.min(0.9, (0.2 + 0.5 * ray + 0.25 * lift) * strength * (c === 0 ? 1 : 0.7));
-      const column = g.createLinearGradient(0, hem + 3, 0, hem - tall);
-      column.addColorStop(0, 'rgba(119,214,174,0)');
-      column.addColorStop(0.07, `rgba(119,214,174,${alpha})`);
-      column.addColorStop(0.45, `rgba(114,217,231,${alpha * 0.4})`);
-      column.addColorStop(1, 'rgba(236,142,174,0)');
-      g.fillStyle = column;
-      g.fillRect(x, hem - tall, 2, tall + 3);
-    }
+  // Horizon fade so curtains emerge cleanly above the mountains
+  col *= smoothstep(0.01, 0.22, rd.y);
+  return col * (2.6 + 3.2 * glowAmt);
+}
+
+// Crisp alpine mountain range (sharp ridged peaks, NOT lumpy sine hills!)
+float ridgeNoise(float x) {
+  float v = 0.0, a = 0.52, f = 1.0;
+  for (int i = 0; i < 5; i++) {
+    float n = sin(x * f * 1.7 + float(i) * 2.13) * 0.55 + cos(x * f * 2.9 - float(i) * 1.47) * 0.45;
+    v += a * (1.0 - abs(n));
+    f *= 2.08;
+    a *= 0.48;
+  }
+  return v;
+}
+
+vec3 starField(vec2 p, float t) {
+  vec2 st = p * 95.0;
+  vec2 id = floor(st), gv = fract(st) - 0.5;
+  vec2 r = hash22(id);
+  if (r.x < 0.84) return vec3(0.0);
+  vec2 pos = (r - 0.5) * 0.65;
+  float d = length(gv - pos);
+  float tw = 0.62 + 0.38 * sin(t * (1.4 + r.y * 2.4) + r.x * 40.0);
+  float s = exp(-d * d * 240.0) * tw * pow((r.x - 0.84) / 0.16, 1.6);
+  vec3 tint = mix(vec3(0.76, 0.86, 1.0), vec3(1.0, 0.90, 0.78), r.y);
+  return tint * s * 1.35;
+}
+
+vec3 renderSky(vec2 uv, float aspect, float t, float glowAmt, bool showStars, vec2 par) {
+  // Deep arctic night sky
+  vec3 skyTop = vec3(0.008, 0.016, 0.042);
+  vec3 skyHor = vec3(0.025, 0.068, 0.105);
+  vec3 col = mix(skyHor, skyTop, pow(clamp((uv.y - 0.22) / 0.78, 0.0001, 1.0), 0.72));
+
+  if (showStars) {
+    float starVis = smoothstep(0.24, 0.48, uv.y);
+    col += starField(vec2(uv.x * aspect, uv.y) + par * 0.12, t) * starVis;
+  }
+
+  vec3 rd = normalize(vec3((uv.x - 0.5) * aspect + par.x * 0.22, max(uv.y - 0.22, 0.002) * 1.22 + par.y * 0.10, 1.05));
+  col += evalAurora(rd, t, glowAmt);
+  return col;
+}
+
+void main() {
+  float aspect = uRes.x / max(uRes.y, 1.0);
+  vec2 uv = vUv;
+  float t = uTime;
+  float glowAmt = clamp(uGlow / 100.0, 0.15, 1.2);
+  vec2 par = (uMouse - 0.5) * 0.18;
+
+  const float WATER_Y = 0.22;
+  vec3 col;
+
+  if (uv.y >= WATER_Y) {
+    col = renderSky(uv, aspect, t, glowAmt, uStars > 0.5, par);
+  } else {
+    // Shimmering dark arctic fjord reflection
+    float depth = (WATER_Y - uv.y) / WATER_Y;
+    float ripX = sin(uv.y * 210.0 - t * 2.2 + sin(uv.x * 28.0) * 1.6) * (0.002 + 0.010 * depth);
+    float ripY = cos(uv.x * 42.0 + uv.y * 95.0 + t * 1.6) * (0.001 + 0.006 * depth);
+    vec2 reflUv = vec2(uv.x + ripX, WATER_Y + (WATER_Y - uv.y) * 1.15 + ripY);
+    vec3 skyRefl = renderSky(reflUv, aspect, t, glowAmt, false, par);
+    vec3 darkWater = vec3(0.008, 0.018, 0.032);
+    float fresnel = mix(0.68, 0.34, pow(depth, 0.7));
+    col = mix(darkWater, skyRefl * 0.78, fresnel);
+    // Subtle dark shoreline shadow
+    col *= smoothstep(0.0, 0.05, depth) * 0.35 + 0.65;
+  }
+
+  // Two crisp layered jagged alpine mountain ranges framing the fjord
+  float mxFar  = uv.x * aspect * 1.35 + par.x * 0.14 + 0.6;
+  float mxNear = uv.x * aspect * 1.85 + par.x * 0.28 + 2.4;
+
+  // Valley gap in the middle so the aurora sweeps right into the fjord reflection
+  float valley = 1.0 - 0.52 * exp(-pow((uv.x - 0.52) / 0.24, 2.0));
+  float farH  = WATER_Y + (0.045 + 0.145 * ridgeNoise(mxFar)) * valley;
+  float nearH = WATER_Y + (0.020 + 0.105 * ridgeNoise(mxNear)) * (0.55 + 0.65 * abs(uv.x - 0.52) * 2.0);
+
+  float aa = 1.5 / max(uRes.y, 1.0);
+  if (uv.y >= WATER_Y) {
+    // Far alpine range with soft aurora-tinted snow rim
+    float mFar = smoothstep(farH + aa, farH - aa, uv.y);
+    float snowRimFar = exp(-(farH - uv.y) * 55.0) * 0.22;
+    vec3 farCol = vec3(0.016, 0.030, 0.052) + vec3(0.08, 0.34, 0.28) * snowRimFar * glowAmt;
+    col = mix(col, farCol, mFar);
+
+    // Foreground jagged peaks
+    float mNear = smoothstep(nearH + aa, nearH - aa, uv.y);
+    float snowRimNear = exp(-(nearH - uv.y) * 70.0) * 0.18;
+    vec3 nearCol = vec3(0.007, 0.013, 0.022) + vec3(0.06, 0.28, 0.24) * snowRimNear * glowAmt;
+    col = mix(col, nearCol, mNear);
+  } else {
+    // Dark mountain silhouette reflection on water edges
+    float mirY = WATER_Y + (WATER_Y - uv.y) * 0.92;
+    float mRefl = smoothstep(nearH + 0.02, nearH - 0.02, mirY);
+    col = mix(col, vec3(0.005, 0.010, 0.018), mRefl * 0.62);
+  }
+
+  // Filmic tone curve + subtle edge vignette
+  vec2 q = uv - 0.5;
+  col *= clamp(1.0 - dot(q, q) * 0.45, 0.62, 1.0);
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+if (gl) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+  gl.bindAttribLocation(prog, 0, 'p');
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uGlow = gl.getUniformLocation(prog, 'uGlow');
+  const uStars = gl.getUniformLocation(prog, 'uStars');
+  const uMouse = gl.getUniformLocation(prog, 'uMouse');
+
+  function resize() {
+    canvas.width = Math.max(2, Math.round(innerWidth * 0.68));
+    canvas.height = Math.max(2, Math.round(innerHeight * 0.68));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  let mouse = [0.5, 0.5], smoothM = [0.5, 0.5];
+  addEventListener('mousemove', e => { mouse = [e.clientX / innerWidth, 1.0 - e.clientY / innerHeight]; });
+
+  let clock = 14.0, lastTick = performance.now(), lastDraw = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) { lastTick = now; return; }
+    if (now - lastDraw < 16.5) return;
+    lastDraw = now;
+
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+    lastTick = now;
+    clock += dt * (0.25 + cfg.pace * 0.16);
+    smoothM[0] += (mouse[0] - smoothM[0]) * Math.min(1, dt * 3);
+    smoothM[1] += (mouse[1] - smoothM[1]) * Math.min(1, dt * 3);
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, clock);
+    gl.uniform1f(uGlow, cfg.glow);
+    gl.uniform1f(uStars, cfg.stars ? 1.0 : 0.0);
+    gl.uniform2f(uMouse, smoothM[0], smoothM[1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   requestAnimationFrame(frame);
 }
 
-addEventListener('resize', resize);
-addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.active = true; });
-addEventListener('mouseleave', () => { mouse.active = false; });
-addEventListener('mousedown', () => { surge = 1; });
-
-window.undertow?.on('prop', ({ name, value }) => { if (name in cfg) cfg[name] = value; });
-
-resize();
-requestAnimationFrame(frame);
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'stars') cfg.stars = Boolean(value);
+    else if (name in cfg) cfg[name] = Number(value);
+  });
+}
 </script>

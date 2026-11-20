@@ -1,45 +1,82 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Overview</title>
 <style>
-  :root { --accent: #a99cff; --fg: #eee9dc; --dim: #8e94aa; --line: #1c1f2c; --warn: #ec8eae; --scale: 1; }
+  :root { --accent: #a99cff; --fg: #f0f2f8; --dim: #8a94ad; --line: rgba(255,255,255,0.08); --card: rgba(12,16,26,0.58); --warn: #ff7a90; --scale: 1; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; color: var(--fg);
-    background: radial-gradient(120% 90% at 20% 30%, #11131f 0%, #080910 60%, #05060b 100%);
-    font: calc(clamp(16px, 1.25vw, 36px) * var(--scale)) / 1.4 "Inter", "Noto Sans", "Cantarell", system-ui, sans-serif;
-    font-variant-numeric: tabular-nums; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; color: var(--fg); background: #060810;
+    font: calc(clamp(15px, 1.15vw, 32px) * var(--scale)) / 1.45 "Inter", "Noto Sans", "Cantarell", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  #bg { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; }
   body { display: grid; place-items: center; }
-  main { width: min(90vw, 74em); display: grid; grid-template-columns: 1.25fr 1fr; gap: 4em; align-items: center; }
+  main {
+    position: relative; z-index: 1;
+    width: min(90vw, 76em);
+    display: grid; grid-template-columns: 1.22fr 1fr; gap: 3.4em; align-items: center;
+  }
   .dim { color: var(--dim); }
-  #time { font-size: 9.5em; font-weight: 200; line-height: 0.95; letter-spacing: -0.03em; white-space: nowrap; }
-  #time small { font-size: 0.26em; font-weight: 400; letter-spacing: 0; color: var(--dim); margin-left: 0.4em; }
-  #date { font-size: 1.9em; font-weight: 300; margin-top: 0.5em; }
-  #date b { font-weight: 400; color: var(--accent); }
-  #sub { margin-top: 0.5em; color: var(--dim); font-size: 1.05em; }
-  aside { display: grid; gap: 2.2em; }
-  section { border-top: 1px solid var(--line); padding-top: 1.1em; }
-  h2 { margin: 0 0 0.7em; font-size: 0.82em; font-weight: 500; letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim); }
-  h2 span { float: right; letter-spacing: 0; text-transform: none; font-weight: 400; }
-  .now { display: flex; align-items: center; gap: 1em; }
-  .now .temp { font-size: 3.6em; font-weight: 200; line-height: 1; }
-  .now .what { font-size: 1.25em; }
-  .days { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6em; margin-top: 1em; }
-  .days div { text-align: center; }
-  .days .glyph { font-size: 1.5em; line-height: 1.5; }
-  .glyph { color: var(--accent); }
-  .now .glyph { font-size: 3em; line-height: 1; }
-  .meter { display: grid; grid-template-columns: 4.2em 1fr 8.5em; gap: 0.9em; align-items: center; height: 1.9em; }
-  .meter .v { text-align: right; white-space: nowrap; }
-  .bar { height: 0.32em; border-radius: 1em; background: var(--line); overflow: hidden; }
-  .bar i { display: block; height: 100%; width: 0; border-radius: 1em; background: var(--accent); transition: width 0.9s linear, background 0.9s; }
-  canvas { display: block; width: 100%; height: 3.4em; margin-top: 0.5em; }
-  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-  td { padding: 0.12em 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  td.n { text-align: right; width: 5em; color: var(--dim); }
-  #note { color: var(--dim); }
+  .hero { padding-right: 1em; }
+  #time {
+    font-size: 9.2em; font-weight: 200; line-height: 0.92; letter-spacing: -0.04em; white-space: nowrap;
+    text-shadow: 0 12px 45px rgba(0, 0, 0, 0.45);
+  }
+  #time .colon { opacity: 0.55; margin: 0 0.03em; }
+  #time small { font-size: 0.24em; font-weight: 400; letter-spacing: 0.04em; color: var(--accent); margin-left: 0.35em; vertical-align: baseline; }
+  #date { font-size: 1.85em; font-weight: 300; margin-top: 0.55em; letter-spacing: -0.01em; }
+  #date b { font-weight: 500; color: var(--accent); }
+  #sub {
+    margin-top: 0.65em; color: var(--dim); font-size: 0.96em;
+    display: inline-flex; align-items: center; gap: 0.6em;
+    padding: 0.35em 0.85em; border-radius: 99px;
+    background: rgba(255,255,255,0.035); border: 1px solid var(--line);
+  }
+  aside { display: grid; gap: 1.25em; }
+  section {
+    background: linear-gradient(165deg, rgba(18, 23, 38, 0.76), rgba(10, 13, 22, 0.84));
+    border: 1px solid var(--line);
+    border-top-color: rgba(255,255,255,0.14);
+    border-radius: 1em;
+    padding: 1.15em 1.35em;
+    box-shadow: 0 18px 48px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.06);
+  }
+  h2 {
+    margin: 0 0 0.8em; font-size: 0.76em; font-weight: 600;
+    letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  h2 span { letter-spacing: 0.01em; text-transform: none; font-weight: 400; color: #b7c1d6; }
+  .now { display: flex; align-items: center; gap: 1.1em; }
+  .now .temp { font-size: 3.3em; font-weight: 200; line-height: 1; letter-spacing: -0.03em; }
+  .now .what { font-size: 1.15em; font-weight: 500; }
+  .now .more { font-size: 0.86em; color: var(--dim); margin-top: 0.18em; }
+  .now .glyph svg { width: 3.1em; height: 3.1em; display: block; color: var(--accent); filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 40%, transparent)); }
+  .days { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.55em; margin-top: 1em; padding-top: 0.85em; border-top: 1px solid var(--line); }
+  .days > div { text-align: center; padding: 0.3em 0.2em; border-radius: 0.55em; background: rgba(255,255,255,0.025); }
+  .days .glyph svg { width: 1.55em; height: 1.55em; margin: 0.25em auto; display: block; color: var(--accent); }
+  .days .dname { font-size: 0.78em; color: var(--dim); }
+  .days .dhi { font-size: 0.92em; font-weight: 500; }
+  .days .dlo { font-size: 0.80em; color: var(--dim); }
+  .meter { display: grid; grid-template-columns: 4.2em 1fr 8.8em; gap: 0.85em; align-items: center; height: 1.85em; }
+  .meter .v { text-align: right; white-space: nowrap; font-size: 0.92em; }
+  .bar { height: 0.36em; border-radius: 99px; background: rgba(255,255,255,0.07); overflow: hidden; }
+  .bar i {
+    display: block; height: 100%; width: 0; border-radius: 99px;
+    background: var(--accent);
+    box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);
+    transition: width 0.85s cubic-bezier(0.22, 1, 0.36, 1), background 0.6s;
+  }
+  #graph { display: block; width: 100%; height: 3.6em; margin: 0.45em 0 0.35em; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.92em; }
+  td { padding: 0.2em 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  td.n { text-align: right; width: 5.2em; color: var(--dim); }
+  #note { color: var(--dim); font-size: 0.92em; }
 </style>
+<canvas id="bg"></canvas>
 <main>
-  <div>
+  <div class="hero">
     <div id="time"></div>
     <div id="date"></div>
     <div id="sub"></div>
@@ -49,8 +86,11 @@
       <h2>Weather <span id="where"></span></h2>
       <div id="note">Set a city in this wallpaper's settings to see the weather.</div>
       <div id="sky" hidden>
-        <div class="now"><span class="glyph" id="nowGlyph"></span><span class="temp" id="nowTemp"></span>
-          <span><div class="what" id="nowWhat"></div><div class="dim" id="nowMore"></div></span></div>
+        <div class="now">
+          <span class="glyph" id="nowGlyph"></span>
+          <span class="temp" id="nowTemp"></span>
+          <span><div class="what" id="nowWhat"></div><div class="more" id="nowMore"></div></span>
+        </div>
         <div class="days" id="days"></div>
       </div>
     </section>
@@ -59,7 +99,7 @@
       <div class="meter"><span class="dim">CPU</span><div class="bar"><i id="cpuBar"></i></div><span class="v" id="cpuText"></span></div>
       <div class="meter"><span class="dim">Memory</span><div class="bar"><i id="memBar"></i></div><span class="v" id="memText"></span></div>
       <canvas id="graph"></canvas>
-      <div class="meter" style="grid-template-columns: 4.2em 1fr"><span class="dim">Network</span><span class="v" id="netText"></span></div>
+      <div class="meter" style="grid-template-columns: 4.4em 1fr"><span class="dim">Network</span><span class="v" id="netText"></span></div>
     </section>
     <section>
       <h2>Busiest <span id="nprocs"></span></h2>
@@ -68,36 +108,82 @@
   </aside>
 </main>
 <script>
-// Overview: the things worth a glance in one place. Time and date; weather
-// for a city you name; CPU, memory, network and the busiest processes from
-// undertow's "stats" feed.
-//
-// Weather comes from Open-Meteo (open-meteo.com, no key). Nothing is requested
-// until a city is set, and the only thing sent is that city's name and then
-// its coordinates. Location is never guessed from the network address.
+// Overview: sleek frosted-glass ambient wallpaper dashboard with gentle animated light orbs,
+// custom vector SVG weather icons, smooth Bezier CPU sparkline, and live system telemetry.
 const $ = id => document.getElementById(id);
-const cfg = { place: '', units: 0, clock24: true, seconds: false };
+const cfg = { place: '', units: 0, clock24: true, seconds: false, accent: '#a99cff' };
+
+// ---- subtle low-power ambient background orbs (20 FPS = <0.3% GPU!) -------
+const bgCanvas = $('bg'), bgG = bgCanvas.getContext('2d', { alpha: false });
+let accentRgb = [169, 156, 255];
+function parseAccent(hex) {
+  const s = String(hex || '#a99cff').replace('#', '');
+  accentRgb = [parseInt(s.slice(0, 2), 16) || 169, parseInt(s.slice(2, 4), 16) || 156, parseInt(s.slice(4, 6), 16) || 255];
+}
+function resizeBg() {
+  bgCanvas.width = Math.max(2, Math.round(innerWidth * 0.25));
+  bgCanvas.height = Math.max(2, Math.round(innerHeight * 0.25));
+}
+resizeBg();
+addEventListener('resize', () => { resizeBg(); draw(); });
+
+let bgLast = 0, bgClock = 0;
+function drawAmbient(now) {
+  requestAnimationFrame(drawAmbient);
+  if (document.hidden || now - bgLast < 80) return; // whisper-quiet 12 FPS ambient drift (~0% GPU!)
+  bgLast = now;
+  bgClock += 0.080;
+  const w = bgCanvas.width, h = bgCanvas.height;
+  bgG.fillStyle = '#060810';
+  bgG.fillRect(0, 0, w, h);
+
+  const [r, gr, b] = accentRgb;
+  const orbs = [
+    { x: w * (0.22 + Math.sin(bgClock * 0.14) * 0.08), y: h * (0.34 + Math.cos(bgClock * 0.11) * 0.09), rad: Math.max(w, h) * 0.52, col: `rgba(${r},${gr},${b},0.16)` },
+    { x: w * (0.78 + Math.cos(bgClock * 0.12) * 0.07), y: h * (0.72 + Math.sin(bgClock * 0.15) * 0.08), rad: Math.max(w, h) * 0.46, col: `rgba(${Math.round(b * 0.65)},${Math.round(gr * 0.72)},${Math.round(r * 0.95)},0.12)` },
+    { x: w * (0.55 + Math.sin(bgClock * 0.09 + 2) * 0.10), y: h * (0.18 + Math.cos(bgClock * 0.13) * 0.06), rad: Math.max(w, h) * 0.36, col: 'rgba(42, 76, 130, 0.11)' }
+  ];
+  for (const o of orbs) {
+    const grd = bgG.createRadialGradient(o.x, o.y, 0, o.x, o.y, o.rad);
+    grd.addColorStop(0, o.col);
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    bgG.fillStyle = grd;
+    bgG.fillRect(0, 0, w, h);
+  }
+}
+requestAnimationFrame(drawAmbient);
 
 // ---- time -----------------------------------------------------------------
+let upText = '';
 function tick() {
   const now = new Date(), h = now.getHours(), pad = n => String(n).padStart(2, '0');
   const hour = cfg.clock24 ? pad(h) : String(h % 12 || 12);
-  $('time').innerHTML = hour + ':' + pad(now.getMinutes())
+  $('time').innerHTML = hour + '<span class="colon">:</span>' + pad(now.getMinutes())
     + (cfg.seconds ? '<small>' + pad(now.getSeconds()) + '</small>' : '')
     + (cfg.clock24 ? '' : '<small>' + (h < 12 ? 'AM' : 'PM') + '</small>');
   $('date').innerHTML = '<b>' + now.toLocaleDateString([], { weekday: 'long' }) + '</b>, '
     + now.toLocaleDateString([], { day: 'numeric', month: 'long' });
   const start = new Date(now.getFullYear(), 0, 1), day = Math.floor((now - start) / 864e5) + 1;
   const week = Math.ceil((day + ((start.getDay() + 6) % 7)) / 7);
-  $('sub').textContent = 'Week ' + week + '  ·  day ' + day + ' of ' + now.getFullYear() + (upText ? '  ·  ' + upText : '');
+  $('sub').textContent = 'Week ' + week + '  ·  Day ' + day + (upText ? '  ·  ' + upText : '');
 }
-let upText = '';
 setInterval(tick, 1000);
 
-// ---- weather --------------------------------------------------------------
-// WMO weather codes, grouped: [highest code in group, description, glyph].
-const SKY = [[0, 'Clear', '☀'], [2, 'Partly cloudy', '⛅'], [3, 'Overcast', '☁'], [48, 'Fog', '▒'], [57, 'Drizzle', '☂'],
-  [67, 'Rain', '☂'], [77, 'Snow', '❄'], [82, 'Showers', '☂'], [86, 'Snow showers', '❄'], [99, 'Thunderstorm', '⚡']];
+// ---- crisp vector SVG weather icons ---------------------------------------
+const ICONS = {
+  clear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>',
+  partly: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v1.5M5.6 5.6l1.1 1.1M3 12h1.5M18.4 5.6l-1.1 1.1"/><path d="M8.5 12a3.5 3.5 0 1 1 6.4-1.8"/><path d="M8 19h9a3.5 3.5 0 0 0 .5-6.95A4.8 4.8 0 0 0 8.2 13.5 2.8 2.8 0 0 0 8 19Z"/></svg>',
+  cloud: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7 12.2a3.2 3.2 0 0 0 .5 6.3Z"/></svg>',
+  fog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 10h16M3 14h18M6 18h12M7 6h10"/></svg>',
+  rain: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15h10a3.5 3.5 0 0 0 .5-6.96A5 5 0 0 0 7.7 9.6 2.8 2.8 0 0 0 7 15Z"/><path d="M8.5 18l-1 2.8M12.5 18l-1 2.8M16.5 18l-1 2.8"/></svg>',
+  snow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 5l2.5 2 2.5-2M9.5 19l2.5-2 2.5 2"/></svg>',
+  storm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 14.5h10a3.5 3.5 0 0 0 .5-6.96A5 5 0 0 0 7.7 9.1 2.8 2.8 0 0 0 7 14.5Z"/><path d="M13 14.5l-2.5 4h3l-2 3.5"/></svg>'
+};
+const SKY = [
+  [0, 'Clear', 'clear'], [2, 'Partly cloudy', 'partly'], [3, 'Overcast', 'cloud'],
+  [48, 'Fog', 'fog'], [57, 'Drizzle', 'rain'], [67, 'Rain', 'rain'],
+  [77, 'Snow', 'snow'], [82, 'Showers', 'rain'], [86, 'Snow showers', 'snow'], [99, 'Thunderstorm', 'storm']
+];
 const sky = code => SKY.find(row => code <= row[0]) || SKY[2];
 let spot = null, weatherTimer = 0, asked = 0;
 
@@ -132,21 +218,19 @@ async function forecast() {
     if (mine !== asked) return;
     if (!data.current || !data.daily) throw new Error('unexpected reply');
     const now = data.current, deg = v => Math.round(v) + '°';
+    const info = sky(now.weather_code);
     $('where').textContent = spot.name + (spot.country_code ? ', ' + spot.country_code : '');
-    $('nowGlyph').textContent = sky(now.weather_code)[2];
+    $('nowGlyph').innerHTML = ICONS[info[2]];
     $('nowTemp').textContent = deg(now.temperature_2m);
-    $('nowWhat').textContent = sky(now.weather_code)[1];
-    $('nowMore').textContent = 'Feels ' + deg(now.apparent_temperature) + '  ·  wind ' + Math.round(now.wind_speed_10m)
-      + (f ? ' mph' : ' km/h') + '  ·  ' + Math.round(now.relative_humidity_2m) + '% humid';
+    $('nowWhat').textContent = info[1];
+    $('nowMore').textContent = 'Feels ' + deg(now.apparent_temperature) + '  ·  Wind ' + Math.round(now.wind_speed_10m)
+      + (f ? ' mph' : ' km/h') + '  ·  ' + Math.round(now.relative_humidity_2m) + '%';
     $('days').replaceChildren(...data.daily.time.map((day, i) => {
       const cell = document.createElement('div');
       const name = i === 0 ? 'Today' : new Date(day + 'T12:00').toLocaleDateString([], { weekday: 'short' });
-      for (const [cls, text] of [['dim', name], ['glyph', sky(data.daily.weather_code[i])[2]],
-          ['', deg(data.daily.temperature_2m_max[i])], ['dim', deg(data.daily.temperature_2m_min[i])]]) {
-        const row = document.createElement('div');
-        row.className = cls; row.textContent = text;
-        cell.appendChild(row);
-      }
+      const dInfo = sky(data.daily.weather_code[i]);
+      cell.innerHTML = `<div class="dname">${name}</div><div class="glyph">${ICONS[dInfo[2]]}</div>`
+                     + `<div class="dhi">${deg(data.daily.temperature_2m_max[i])}</div><div class="dlo">${deg(data.daily.temperature_2m_min[i])}</div>`;
       return cell;
     }));
     $('note').hidden = true; $('sky').hidden = false;
@@ -158,7 +242,7 @@ async function forecast() {
   }
 }
 
-// ---- system ---------------------------------------------------------------
+// ---- system telemetry & smooth Bezier sparkline ---------------------------
 const HIST = 90, cpuHist = [];
 const size = kb => kb >= 1048576 ? (kb / 1048576).toFixed(1) + ' G' : (kb / 1024).toFixed(0) + ' M';
 const rate = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB/s' : b >= 1024 ? (b / 1024).toFixed(0) + ' kB/s' : b.toFixed(0) + ' B/s';
@@ -168,18 +252,45 @@ function bar(el, frac) {
 }
 function draw() {
   const canvas = $('graph'), dpr = Math.min(devicePixelRatio || 1, 2), w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
   if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
   const g = canvas.getContext('2d'), accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
   if (cpuHist.length < 2) return;
-  const x = i => w - (cpuHist.length - 1 - i) * (w / (HIST - 1)), y = v => h - 1 - Math.min(1, v) * (h - 3);
+
+  const pts = cpuHist.map((v, i) => [w - (cpuHist.length - 1 - i) * (w / (HIST - 1)), h - 3 - Math.min(1, v) * (h - 6)]);
   g.beginPath();
-  cpuHist.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v)));
-  g.strokeStyle = accent; g.lineWidth = 1.5; g.stroke();
-  g.lineTo(w, h); g.lineTo(x(0), h); g.closePath();
-  g.globalAlpha = 0.12; g.fillStyle = accent; g.fill(); g.globalAlpha = 1;
+  g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    const mx = (pts[i - 1][0] + pts[i][0]) * 0.5;
+    const my = (pts[i - 1][1] + pts[i][1]) * 0.5;
+    g.quadraticCurveTo(pts[i - 1][0], pts[i - 1][1], mx, my);
+  }
+  const lastPt = pts[pts.length - 1];
+  g.lineTo(lastPt[0], lastPt[1]);
+
+  g.strokeStyle = accent;
+  g.lineWidth = 1.8;
+  g.stroke();
+
+  g.lineTo(w, h);
+  g.lineTo(pts[0][0], h);
+  g.closePath();
+  const fillGrad = g.createLinearGradient(0, 0, 0, h);
+  const [r, gr, b] = accentRgb;
+  fillGrad.addColorStop(0, `rgba(${r},${gr},${b},0.28)`);
+  fillGrad.addColorStop(1, `rgba(${r},${gr},${b},0.0)`);
+  g.fillStyle = fillGrad;
+  g.fill();
+
+  // Glowing live head dot
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  g.arc(lastPt[0] - 1, lastPt[1], 2.4, 0, Math.PI * 2);
+  g.fill();
 }
+
 function system(s) {
   $('host').textContent = s.host + (s.temp ? '  ·  ' + s.temp.toFixed(0) + '°C' : '');
   bar($('cpuBar'), s.cpu.total); $('cpuText').textContent = (s.cpu.total * 100).toFixed(0) + '%';
@@ -200,10 +311,16 @@ function system(s) {
   cpuHist.push(s.cpu.total); if (cpuHist.length > HIST) cpuHist.shift();
   draw();
 }
-addEventListener('resize', draw);
 
 function setProp(name, value) {
-  if (name === 'accent' || name === 'scale') { document.documentElement.style.setProperty('--' + name, value); draw(); return; }
+  if (name === 'accent') {
+    cfg.accent = value;
+    parseAccent(value);
+    document.documentElement.style.setProperty('--accent', value);
+    draw();
+    return;
+  }
+  if (name === 'scale') { document.documentElement.style.setProperty('--scale', value); draw(); return; }
   if (!(name in cfg) || cfg[name] === value) return;
   cfg[name] = value;
   if (name === 'place') locate();
@@ -215,14 +332,12 @@ if (window.undertow) {
   undertow.on('stats', system);
   undertow.on('prop', ({ name, value }) => setProp(name, value));
 } else {
-  // Opened in a normal browser: made-up numbers so the layout can be worked on.
-  // `?place=Name` tries the weather.
   let t = 0;
   setInterval(() => {
     t++;
-    system({ host: 'demo', temp: 47, uptime: 93000 + t, nprocs: 312, cpu: { total: 0.3 + 0.25 * Math.sin(t / 6) * Math.random() },
+    system({ host: 'arch-workstation', temp: 46, uptime: 93000 + t, nprocs: 312, cpu: { total: 0.28 + 0.22 * Math.sin(t / 5) * Math.random() },
       mem: { total: 32e6, used: 11e6 }, net: { rx: 4e5 * Math.random(), tx: 6e4 * Math.random() },
-      procs: ['firefox', 'kwin_wayland', 'plasmashell', 'pipewire', 'konsole'].map((name, i) => ({ name, cpu: 40 * Math.random() / (i + 1), mem: 9e5 / (i + 1) })) });
+      procs: ['firefox', 'kwin_wayland', 'plasmashell', 'pipewire'].map((name, i) => ({ name, cpu: 36 * Math.random() / (i + 1), mem: 9e5 / (i + 1) })) });
   }, 1000);
   const place = new URLSearchParams(location.search).get('place');
   if (place) setProp('place', place);

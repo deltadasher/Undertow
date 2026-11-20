@@ -1,28 +1,253 @@
 <!doctype html>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dunes</title>
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101919}canvas{display:block;width:100%;height:100%}</style>
-<canvas></canvas>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #1c131d; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<canvas id="c"></canvas>
 <script>
-// Browser adapter only: all scene and animation calculations are in Rust.
-const scene=3, keys=["dust", "speed"], values=[true, 1], canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
-let engine=null, mx=-1, my=-1, elapsed=0, previous=0, pathEmpty=true;
-function resize(){canvas.width=innerWidth;canvas.height=innerHeight} resize();
-addEventListener('resize',resize);
-addEventListener('mousemove',e=>{mx=e.clientX;my=e.clientY});
-addEventListener('mouseleave',()=>{mx=-1;my=-1});
-window.undertow?.on('prop',({name,value})=>{const i=keys.indexOf(name);if(i>=0){values[i]=value;if(engine)engine.set_prop(i,Number(value));}});
-const draw={
- color:(r,g,b,a)=>{ctx.fillStyle=ctx.strokeStyle=`rgba(${r},${g},${b},${a})`},
- rect:(x,y,w,h)=>ctx.fillRect(x,y,w,h),
- circle:(x,y,r)=>{ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill()},
- begin:()=>{ctx.beginPath();pathEmpty=true},
- point:(x,y)=>{if(pathEmpty){ctx.moveTo(x,y);pathEmpty=false}else ctx.lineTo(x,y)},
- fill:()=>{ctx.closePath();ctx.fill()},stroke:w=>{ctx.lineWidth=w;ctx.stroke()}
-};
-fetch('scene.wasm').then(r=>{if(!r.ok)throw Error(`Wallpaper engine: ${r.status}`);return r.arrayBuffer()}).then(bytes=>WebAssembly.instantiate(bytes,{draw})).then(({instance})=>{
- engine=instance.exports;values.forEach((v,i)=>engine.set_prop(i,Number(v)));
- function tick(now){if(previous)elapsed+=Math.min((now-previous)/1000,.05)*Number(values[1]);previous=now;engine.frame(scene,canvas.width,canvas.height,elapsed,mx,my);requestAnimationFrame(tick)}
- requestAnimationFrame(tick);
-}).catch(error=>console.error('Unable to start wallpaper:',error));
+// Dunes: golden-hour Sahara landscape with smooth C-infinity sculptural slip-face ridgelines
+// (zero vertical discontinuity seams!), rich sunlit-amber vs deep terracotta contrast,
+// subtle wind-carved sand ripples, and drifting desert dust wisps.
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
+const cfg = { dust: true, speed: 1.0 };
+
+const VERT = `#version 300 es
+in vec2 p;
+out vec2 vUv;
+void main() {
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+const FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uDust;
+uniform vec2 uMouse;
+
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 4; i++) {
+    v += a * vnoise(p);
+    p = m * p * 2.05;
+    a *= 0.5;
+  }
+  return v;
+}
+
+// Smooth C-infinity crest wave: sculpted sweeping desert curves with NO derivative jumps!
+float duneCurve(float x, float seed) {
+  float a = sin(x * 1.15 + seed);
+  float b = sin(x * 2.25 + seed * 2.3 + 0.8);
+  float c = cos(x * 0.62 - seed * 1.4);
+  // Smooth asymmetrical wind-sculpted profile (gentle windward slope, steeper leeward crest)
+  float asym = sin(x * 1.15 + seed + 0.34 * a);
+  return 0.52 * asym + 0.26 * b + 0.22 * c;
+}
+
+void main() {
+  float aspect = uRes.x / max(uRes.y, 1.0);
+  vec2 uv = vUv;
+  float t = uTime;
+  vec2 par = (uMouse - 0.5) * 0.06;
+
+  // Golden-hour desert sunset sky (deep dusky plum-indigo zenith -> warm rose-apricot -> molten horizon)
+  vec3 zenith  = vec3(0.11, 0.13, 0.24);
+  vec3 midSky  = vec3(0.42, 0.25, 0.33);
+  vec3 lowSky  = vec3(0.88, 0.49, 0.31);
+  vec3 horizon = vec3(1.00, 0.77, 0.49);
+
+  vec3 col = mix(horizon, lowSky, smoothstep(0.32, 0.56, uv.y));
+  col = mix(col, midSky, smoothstep(0.50, 0.76, uv.y));
+  col = mix(col, zenith, smoothstep(0.72, 1.00, uv.y));
+
+  // Warm low golden sun & atmospheric scattering halo
+  vec2 sunPos = vec2(0.74 - par.x * 0.3, 0.57 - par.y * 0.2);
+  vec2 dSun = (uv - sunPos) * vec2(aspect, 1.0);
+  float sunDist = length(dSun);
+  col += vec3(1.0, 0.78, 0.48) * exp(-sunDist * 2.6) * 0.42;
+  col += vec3(1.0, 0.92, 0.74) * exp(-sunDist * 14.0) * 0.65;
+  col += vec3(1.0, 0.97, 0.88) * smoothstep(0.048, 0.028, sunDist) * 0.75;
+
+  // Soft high-altitude wispy sunset clouds
+  float cld = fbm(vec2(uv.x * 3.4 - t * 0.012, uv.y * 9.0 + 1.5));
+  float cldMask = smoothstep(0.52, 0.80, cld) * smoothstep(0.48, 0.68, uv.y) * smoothstep(0.95, 0.72, uv.y);
+  col = mix(col, vec3(0.98, 0.68, 0.47), cldMask * 0.26);
+
+  // 6 parallax layers of sculptural desert dunes, back-to-front
+  const int LAYERS = 6;
+  for (int i = 0; i < LAYERS; i++) {
+    float fi = float(i);
+    float depth = fi / float(LAYERS - 1); // 0 = far distant, 1 = foreground
+
+    float freq = mix(2.3, 1.05, depth);
+    float amp  = mix(0.055, 0.145, depth);
+    float baseY = mix(0.49, 0.14, pow(depth, 0.88));
+    float drift = t * mix(0.008, 0.032, depth) + par.x * mix(0.3, 1.8, depth);
+    float seed = fi * 2.17 + 0.5;
+
+    float x = uv.x * aspect * freq + drift;
+    float h0 = duneCurve(x, seed);
+    float h1 = duneCurve(x + 0.02, seed);
+    float slope = (h1 - h0) / 0.02; // completely smooth derivative everywhere!
+
+    float ridgeY = baseY + h0 * amp - par.y * mix(0.01, 0.07, depth);
+
+    // Crisp anti-aliased silhouette edge
+    float aa = 1.5 / max(uRes.y, 1.0);
+    float mask = smoothstep(ridgeY + aa, ridgeY - aa, uv.y);
+
+    if (mask > 0.001) {
+      float below = max(ridgeY - uv.y, 0.0);
+
+      // Curved organic S-shaped slip-face spine flowing smoothly down from each dune summit
+      float spineShift = 0.22 * sin(below * 9.5 + seed) + 0.18 * (below / max(amp, 0.05));
+      float hDown = duneCurve(x - spineShift, seed);
+      float hDown2 = duneCurve(x - spineShift + 0.02, seed);
+      float localSlope = (hDown2 - hDown) / 0.02;
+
+      // Sun is on the right -> slopes facing right (localSlope < 0) catch molten gold;
+      // slopes facing left (localSlope > 0) fall into rich deep burnt-terracotta shadow!
+      float sunFace = smoothstep(0.45, -0.45, localSlope);
+
+      // Delicate wind-carved sand ripples on closer sunlit dunes
+      float ripples = 0.5 + 0.5 * sin(uv.y * mix(65.0, 145.0, depth) + sin(x * 4.5 + below * 6.0) * 1.4);
+      float rippleStrength = depth * depth * (0.04 + 0.05 * sunFace) * exp(-below * 6.0);
+
+      // Rich Sahara color palette: sunlit honey-gold vs warm deep plum-terracotta shadows
+      vec3 litCol  = mix(vec3(0.95, 0.63, 0.36), vec3(0.84, 0.45, 0.24), depth * 0.45);
+      vec3 shadCol = mix(vec3(0.44, 0.22, 0.24), vec3(0.16, 0.07, 0.09), depth);
+      vec3 rimGlow = vec3(1.00, 0.80, 0.50);
+
+      vec3 sand = mix(shadCol, litCol, sunFace);
+      sand += vec3(0.18, 0.10, 0.05) * ripples * rippleStrength;
+
+      // Grazing golden backlight right along the razor crest of each dune
+      float crest = exp(-below * mix(45.0, 26.0, depth)) * (0.35 + 0.65 * sunFace);
+      sand += rimGlow * crest * mix(0.28, 0.52, depth);
+
+      // Atmospheric desert haze blends distant dunes softly into the golden horizon
+      float haze = pow(1.0 - depth, 1.55) * 0.62;
+      vec3 hazeCol = mix(lowSky, horizon, 0.55);
+      sand = mix(sand, hazeCol, haze);
+
+      // Subtle valley depth darkening toward base of each layer
+      sand *= mix(1.0, 0.86, clamp(below * 2.2, 0.0, 1.0));
+
+      col = mix(col, sand, mask);
+    }
+
+    // Wind-blown golden sand spindrift streaming softly off dune crests
+    if (uDust > 0.5 && i >= 2) {
+      float crestBand = exp(-pow((uv.y - (ridgeY + 0.012)) / (0.025 + 0.015 * depth), 2.0));
+      float streak = fbm(vec2(uv.x * 4.5 - t * (0.35 + 0.22 * depth), uv.y * 14.0 + fi * 3.1));
+      float wisp = smoothstep(0.46, 0.82, streak) * crestBand;
+      col += vec3(0.98, 0.72, 0.44) * wisp * (0.14 + 0.10 * depth);
+    }
+  }
+
+  // Warm ambient dust shimmer across lower half when dust is enabled
+  if (uDust > 0.5) {
+    float airDust = fbm(vec2(uv.x * 3.2 - t * 0.28, uv.y * 5.0 - t * 0.04));
+    col += vec3(0.96, 0.68, 0.42) * smoothstep(0.55, 0.90, airDust) * smoothstep(0.65, 0.05, uv.y) * 0.11;
+  }
+
+  // Soft vignette & warm filmic curve
+  vec2 q = uv - 0.5;
+  col *= clamp(1.0 - dot(q, q) * 0.42, 0.62, 1.0);
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+if (gl) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+  gl.bindAttribLocation(prog, 0, 'p');
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uDust = gl.getUniformLocation(prog, 'uDust');
+  const uMouse = gl.getUniformLocation(prog, 'uMouse');
+
+  function resize() {
+    canvas.width = Math.max(2, Math.round(innerWidth * 0.72));
+    canvas.height = Math.max(2, Math.round(innerHeight * 0.72));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  let mouse = [0.5, 0.5], smoothM = [0.5, 0.5];
+  addEventListener('mousemove', e => { mouse = [e.clientX / innerWidth, 1.0 - e.clientY / innerHeight]; });
+
+  let clock = 12.0, lastTick = performance.now(), lastDraw = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) { lastTick = now; return; }
+    if (now - lastDraw < 16.5) return;
+    lastDraw = now;
+
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+    lastTick = now;
+    clock += dt * cfg.speed;
+    smoothM[0] += (mouse[0] - smoothM[0]) * Math.min(1, dt * 3);
+    smoothM[1] += (mouse[1] - smoothM[1]) * Math.min(1, dt * 3);
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, clock);
+    gl.uniform1f(uDust, cfg.dust ? 1.0 : 0.0);
+    gl.uniform2f(uMouse, smoothM[0], smoothM[1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  requestAnimationFrame(frame);
+}
+
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'dust') cfg.dust = Boolean(value);
+    else if (name === 'speed') cfg.speed = Number(value);
+  });
+}
 </script>

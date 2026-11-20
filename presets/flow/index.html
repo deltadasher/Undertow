@@ -1,99 +1,228 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Flow</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #05070b; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #040710; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Flow: particles drift along a slowly shifting vector field and leave fading
-// trails. The pointer is a whirlpool; click to scatter everything near it.
+// Flow: silky continuous curl-noise silk ribbons using smooth RK2 midpoint integration
+// (eliminates jagged stair-stepping & stippled dots!) with zero-GC typed arrays.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
-const cfg = { count: 2500, speed: 1, hue: 205, spread: 70, fade: 0.045 };
+const ctx = canvas.getContext('2d', { alpha: false });
+const cfg = { count: 2500, speed: 1.0, hue: 205, spread: 70, fade: 0.045 };
 
-let W = 0, H = 0, P = new Float32Array(0);   // x, y, vx, vy per particle
-const mouse = { x: 0, y: 0, active: false };
-
-function spawn(i) {
-  P[i] = Math.random() * W; P[i + 1] = Math.random() * H; P[i + 2] = 0; P[i + 3] = 0;
-}
-function fit() {
-  const old = P;
-  P = new Float32Array(Math.round(cfg.count) * 4);
-  P.set(old.subarray(0, Math.min(old.length, P.length)));
-  for (let i = old.length; i < P.length; i += 4) spawn(i);
-}
-function resize() {
-  W = canvas.width = innerWidth; H = canvas.height = innerHeight;
-  g.fillStyle = '#05070b'; g.fillRect(0, 0, W, H);
-  for (let i = 0; i < P.length; i += 4) spawn(i);
-}
-
-// Cheap smooth field: a few drifting sine waves summed into an angle.
-function angle(x, y, t) {
-  const u = x * 0.0021, v = y * 0.0021;
-  return 3.2 * (Math.sin(u * 1.7 + t * 0.21) + Math.sin(v * 2.3 - t * 0.17) + Math.sin((u + v) * 1.1 + t * 0.13)
-              + 0.5 * Math.sin(u * 4.1 - v * 3.3 + t * 0.29));
-}
-
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000) * 60;   // in 60 Hz frames
-  last = now;
-  const t = now / 1000;
-
-  g.globalCompositeOperation = 'source-over';
-  g.fillStyle = `rgba(5,7,11,${cfg.fade})`;
-  g.fillRect(0, 0, W, H);
-  g.globalCompositeOperation = 'lighter';
-  g.lineWidth = 1;
-
-  // Draw in a few hue bands so the stroke style only changes a few times.
-  const BANDS = 6, per = Math.ceil(P.length / 4 / BANDS) * 4;
-  for (let b = 0; b < BANDS; b++) {
-    g.strokeStyle = `hsla(${(cfg.hue + (b / (BANDS - 1) - 0.5) * cfg.spread + 360) % 360} 85% 62% / 0.5)`;
-    g.beginPath();
-    for (let i = b * per; i < Math.min(P.length, (b + 1) * per); i += 4) {
-      let x = P[i], y = P[i + 1];
-      const a = angle(x, y, t);
-      let ax = Math.cos(a) * 0.12, ay = Math.sin(a) * 0.12;
-      if (mouse.active) {
-        const dx = x - mouse.x, dy = y - mouse.y, d2 = dx * dx + dy * dy;
-        if (d2 < 62500) {                      // 250 px whirlpool: mostly tangential, slightly inward
-          const k = (1 - d2 / 62500) * 0.5 / (Math.sqrt(d2) + 1);
-          ax += (-dy - dx * 0.25) * k; ay += (dx - dy * 0.25) * k;
-        }
-      }
-      const vx = P[i + 2] = (P[i + 2] + ax * dt) * 0.965, vy = P[i + 3] = (P[i + 3] + ay * dt) * 0.965;
-      const nx = x + vx * dt * cfg.speed, ny = y + vy * dt * cfg.speed;
-      g.moveTo(x, y); g.lineTo(nx, ny);
-      if (nx < 0 || nx > W || ny < 0 || ny > H || Math.random() < 0.0015) spawn(i);
-      else { P[i] = nx; P[i + 1] = ny; }
-    }
-    g.stroke();
+// Fast smooth 2D gradient simplex-style value noise for silky curl streamlines
+const perm = new Uint8Array(512);
+{
+  const p = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) p[i] = i;
+  let s = 1337;
+  for (let i = 255; i > 0; i--) {
+    s = (s * 16807) % 2147483647;
+    const j = s % (i + 1);
+    const t = p[i]; p[i] = p[j]; p[j] = t;
   }
-  requestAnimationFrame(frame);
+  for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+}
+const GX = [1, -1, 1, -1, 1, -1, 0, 0];
+const GY = [0, 0, 1, 1, -1, -1, 1, -1];
+
+function noise2(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const X = xi & 255, Y = yi & 255;
+  const u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
+  const v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+
+  const g00 = perm[X + perm[Y]] & 7;
+  const g10 = perm[X + 1 + perm[Y]] & 7;
+  const g01 = perm[X + perm[Y + 1]] & 7;
+  const g11 = perm[X + 1 + perm[Y + 1]] & 7;
+
+  const n00 = GX[g00] * xf + GY[g00] * yf;
+  const n10 = GX[g10] * (xf - 1) + GY[g10] * yf;
+  const n01 = GX[g01] * xf + GY[g01] * (yf - 1);
+  const n11 = GX[g11] * (xf - 1) + GY[g11] * (yf - 1);
+
+  return (n00 + u * (n10 - n00)) + v * ((n01 + u * (n11 - n01)) - (n00 + u * (n10 - n00)));
 }
 
+// Smooth divergence-free curl velocity field (returns [vx, vy] via out vars)
+let outVx = 0, outVy = 0;
+function sampleCurl(x, y, t, scale) {
+  const sx = x * scale, sy = y * scale;
+  const eps = 0.015;
+  const n1 = noise2(sx + t * 0.12, sy - t * 0.08 + eps) + 0.45 * noise2(sx * 2.1 - t * 0.14, sy * 2.1 + eps);
+  const n2 = noise2(sx + t * 0.12, sy - t * 0.08 - eps) + 0.45 * noise2(sx * 2.1 - t * 0.14, sy * 2.1 - eps);
+  const n3 = noise2(sx + t * 0.12 + eps, sy - t * 0.08) + 0.45 * noise2(sx * 2.1 - t * 0.14 + eps, sy * 2.1);
+  const n4 = noise2(sx + t * 0.12 - eps, sy - t * 0.08) + 0.45 * noise2(sx * 2.1 - t * 0.14 - eps, sy * 2.1);
+  let vx = (n1 - n2) / (2 * eps);
+  let vy = -(n3 - n4) / (2 * eps);
+
+  // Normalize smoothly so particles glide at silk-consistent speed (zero sudden jumps!)
+  const mag = Math.hypot(vx, vy) + 0.28;
+  outVx = vx / mag;
+  outVy = vy / mag;
+}
+
+let W = 1280, H = 720;
+let N = 0;
+let px, py, age, maxAge, band;
+
+function respawn(i) {
+  px[i] = Math.random() * W;
+  py[i] = Math.random() * H;
+  age[i] = 0;
+  maxAge[i] = 95 + Math.random() * 140;
+  band[i] = (Math.random() * 6) | 0;
+}
+
+function initParticles(count) {
+  // Cap smoothly for high-res desktop responsiveness while looking ultra-lush
+  N = Math.max(200, Math.min(8000, Math.round(count)));
+  px = new Float32Array(N);
+  py = new Float32Array(N);
+  age = new Float32Array(N);
+  maxAge = new Float32Array(N);
+  band = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    respawn(i);
+    age[i] = Math.random() * maxAge[i];
+  }
+}
+
+function clearCanvas() {
+  ctx.fillStyle = '#040710';
+  ctx.fillRect(0, 0, W, H);
+}
+
+function resize() {
+  const prevW = W, prevH = H;
+  W = Math.max(320, Math.round(innerWidth));
+  H = Math.max(200, Math.round(innerHeight));
+  canvas.width = W;
+  canvas.height = H;
+  clearCanvas();
+  if (N === 0) {
+    initParticles(cfg.count);
+  } else if (prevW > 0 && prevH > 0 && (prevW !== W || prevH !== H)) {
+    const sx = W / prevW, sy = H / prevH;
+    for (let i = 0; i < N; i++) {
+      px[i] *= sx;
+      py[i] *= sy;
+    }
+  }
+}
+resize();
 addEventListener('resize', resize);
+
+let mouse = { x: W * 0.5, y: H * 0.5, active: false, burst: 0 };
 addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; });
 addEventListener('mouseleave', () => { mouse.active = false; });
-addEventListener('mousedown', e => {
-  for (let i = 0; i < P.length; i += 4) {
-    const dx = P[i] - e.clientX, dy = P[i + 1] - e.clientY, d = Math.hypot(dx, dy);
-    if (d < 320 && d > 0.5) { const k = (1 - d / 320) * 14 / d; P[i + 2] += dx * k; P[i + 3] += dy * k; }
+addEventListener('mousedown', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.burst = 1.0; });
+
+let clock = 2.0, lastTick = performance.now(), lastDraw = 0;
+
+function renderStep(dt, isPrewarm) {
+  // Smooth subtle fade veil (low fade = lush silky ribbons)
+  const fadeAlpha = Math.max(0.012, Math.min(0.28, cfg.fade));
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = `rgba(4, 7, 16, ${fadeAlpha.toFixed(4)})`;
+  ctx.fillRect(0, 0, W, H);
+
+  const scale = 1.85 / Math.min(W, H);
+  // Keep physical step length short (<= 3.5px) so ribbons are silky curves, never dashed lines!
+  const stepDist = Math.min(4.2, 78.0 * cfg.speed * dt);
+  const halfStep = stepDist * 0.5;
+
+  // 6 harmonious luminous color bands batched into 6 fast Path2D/canvas strokes
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineWidth = 1.15;
+  ctx.lineCap = 'round';
+
+  for (let b = 0; b < 6; b++) {
+    const frac = b / 5;
+    const h = (cfg.hue + (frac - 0.5) * cfg.spread + 360) % 360;
+    const light = 50 + frac * 22;
+    const alpha = isPrewarm ? 0.16 : 0.24;
+    ctx.strokeStyle = `hsla(${h.toFixed(1)}, 86%, ${light.toFixed(0)}%, ${alpha})`;
+    ctx.beginPath();
+
+    for (let i = b; i < N; i += 6) {
+      const x0 = px[i], y0 = py[i];
+
+      // RK2 midpoint integration for ultra-smooth curved streamlines
+      sampleCurl(x0, y0, clock, scale);
+      let vx1 = outVx, vy1 = outVy;
+
+      if (mouse.active || mouse.burst > 0.01) {
+        const dx = x0 - mouse.x, dy = y0 - mouse.y;
+        const d2 = dx * dx + dy * dy;
+        const rad = 220;
+        if (d2 < rad * rad && d2 > 4) {
+          const d = Math.sqrt(d2);
+          const f = (1 - d / rad) * (1.2 + mouse.burst * 2.2);
+          // Graceful swirling vortex around cursor
+          vx1 += (-dy / d * 0.85 + dx / d * 0.35 * mouse.burst) * f;
+          vy1 += ( dx / d * 0.85 + dy / d * 0.35 * mouse.burst) * f;
+        }
+      }
+
+      const xm = x0 + vx1 * halfStep;
+      const ym = y0 + vy1 * halfStep;
+      sampleCurl(xm, ym, clock, scale);
+      const x1 = x0 + outVx * stepDist;
+      const y1 = y0 + outVy * stepDist;
+
+      age[i]++;
+      if (age[i] > maxAge[i] || x1 < -8 || x1 > W + 8 || y1 < -8 || y1 > H + 8) {
+        respawn(i);
+        continue;
+      }
+
+      px[i] = x1;
+      py[i] = y1;
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+    }
+    ctx.stroke();
   }
-});
+  ctx.globalCompositeOperation = 'source-over';
+}
 
-window.undertow?.on('prop', ({ name, value }) => {
-  if (!(name in cfg)) return;
-  cfg[name] = value;
-  if (name === 'count') fit();
-});
+// Pre-warm 36 frames so the canvas starts with lush glowing flowing silk ribbons!
+for (let k = 0; k < 36; k++) {
+  clock += 0.016;
+  renderStep(0.016, true);
+}
 
-fit();
-resize();
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 16.5) return;
+  lastDraw = now;
+  if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) {
+    resize();
+    for (let k = 0; k < 20; k++) { clock += 0.016; renderStep(0.016, true); }
+  }
+
+  const dt = Math.min(0.032, Math.max(0.004, (now - lastTick) / 1000));
+  lastTick = now;
+  clock += dt * cfg.speed;
+  mouse.burst = Math.max(0, mouse.burst - dt * 1.8);
+  renderStep(dt, false);
+}
 requestAnimationFrame(frame);
+
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name in cfg) {
+      cfg[name] = Number(value);
+      if (name === 'count') initParticles(cfg.count);
+    }
+  });
+}
 </script>

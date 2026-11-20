@@ -1,120 +1,343 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Flock</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #2b2a4d; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #16182c; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Flock: a murmuration against an evening sky. Each bird follows three rules
-// (keep apart, match heading, stay with the group) using only the neighbours
-// it can see. The pointer is a hawk they swerve around; a click startles
-// everything nearby.
+// Flock: poetic starling murmuration swirling across a golden dusk or rose dawn sky.
+// Uses O(N) spatial-hash flocking with flowing murmuration ribbon attractors and sleek
+// organic bird silhouettes (no chunky chevrons!) over a cached atmospheric backdrop.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
-const cfg = { count: 900, speed: 1, reach: 60, dawn: false };
-let W = 0, H = 0, B = new Float32Array(0);   // x, y, vx, vy per bird
-let sky = null;
-const mouse = { x: 0, y: 0, active: false };
+const ctx = canvas.getContext('2d', { alpha: false });
+const cfg = { count: 900, speed: 1.0, reach: 60, dawn: false };
 
-function fit() {
-  const old = B;
-  B = new Float32Array(Math.round(cfg.count) * 4);
-  B.set(old.subarray(0, Math.min(old.length, B.length)));
-  for (let i = old.length; i < B.length; i += 4) {
-    const a = Math.random() * 6.283;
-    B[i] = Math.random() * W; B[i + 1] = Math.random() * H; B[i + 2] = Math.cos(a) * 2; B[i + 3] = Math.sin(a) * 2;
-  }
-}
-function paintSky() {
-  sky = g.createLinearGradient(0, 0, 0, H);
-  const stops = cfg.dawn ? ['#5c6f9c', '#a9a3c4', '#f0c4a8', '#fbe6bd'] : ['#2b2a4d', '#6a4c7d', '#d6785f', '#f4bd7c'];
-  stops.forEach((color, i) => sky.addColorStop([0, 0.45, 0.82, 1][i], color));
-}
-function resize() { W = canvas.width = innerWidth; H = canvas.height = innerHeight; paintSky(); fit(); }
+let W = 1280, H = 720;
+const bgCanvas = document.createElement('canvas');
+const bgCtx = bgCanvas.getContext('2d');
 
-let grid = new Map();
-function step(dt) {
-  const reach = cfg.reach, reach2 = reach * reach, apart2 = 18 * 18, cols = Math.ceil(W / reach) + 2;
-  grid.clear();
-  for (let i = 0; i < B.length; i += 4) {
-    const key = Math.floor(B[i] / reach) + 1 + (Math.floor(B[i + 1] / reach) + 1) * cols;
-    const cell = grid.get(key);
-    if (cell) cell.push(i); else grid.set(key, [i]);
+function bakeSky() {
+  bgCanvas.width = W;
+  bgCanvas.height = H;
+  const g = bgCtx;
+  const grad = g.createLinearGradient(0, 0, 0, H);
+  if (cfg.dawn) {
+    grad.addColorStop(0.00, '#131d38');
+    grad.addColorStop(0.28, '#2d3f68');
+    grad.addColorStop(0.55, '#7e6d8e');
+    grad.addColorStop(0.78, '#dfa494');
+    grad.addColorStop(0.92, '#f9d8aa');
+    grad.addColorStop(1.00, '#fbe6be');
+  } else {
+    grad.addColorStop(0.00, '#0f1328');
+    grad.addColorStop(0.26, '#232046');
+    grad.addColorStop(0.52, '#5c345a');
+    grad.addColorStop(0.75, '#b65b59');
+    grad.addColorStop(0.90, '#eb9761');
+    grad.addColorStop(1.00, '#f4bc7a');
   }
-  for (let i = 0; i < B.length; i += 4) {
-    const x = B[i], y = B[i + 1];
-    let cx = 0, cy = 0, ax = 0, ay = 0, sx = 0, sy = 0, n = 0;
-    const gx = Math.floor(x / reach) + 1, gy = Math.floor(y / reach) + 1;
-    for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
-      const cell = grid.get(gx + ox + (gy + oy) * cols);
-      if (!cell) continue;
-      for (let k = 0; k < cell.length && n < 24; k++) {
-        const j = cell[k];
-        if (j === i) continue;
-        const dx = B[j] - x, dy = B[j + 1] - y, d2 = dx * dx + dy * dy;
-        if (d2 > reach2) continue;
-        cx += dx; cy += dy; ax += B[j + 2]; ay += B[j + 3]; n++;
-        if (d2 < apart2 && d2 > 0.01) { sx -= dx / d2; sy -= dy / d2; }
-      }
-    }
-    let vx = B[i + 2], vy = B[i + 3];
-    if (n) {
-      vx += (cx / n * 0.0022 + (ax / n - vx) * 0.045 + sx * 0.9) * dt;
-      vy += (cy / n * 0.0022 + (ay / n - vy) * 0.045 + sy * 0.9) * dt;
-    }
-    // Near an edge a bird banks back, harder the further out it is, so the
-    // flock wheels around the sky instead of leaving it.
-    const mx = W * 0.14, my = H * 0.16, turn = 0.004 * dt;
-    if (x < mx) vx += (mx - x) * turn; else if (x > W - mx) vx -= (x - W + mx) * turn;
-    if (y < my) vy += (my - y) * turn; else if (y > H - my) vy -= (y - H + my) * turn;
-    if (mouse.active) {
-      const dx = x - mouse.x, dy = y - mouse.y, d2 = dx * dx + dy * dy;
-      if (d2 < 40000) { const k = (1 - d2 / 40000) * 0.6 / (Math.sqrt(d2) + 1) * dt; vx += dx * k; vy += dy * k; }
-    }
-    const v = Math.hypot(vx, vy) || 1, want = Math.min(5.5, Math.max(2.2, v));
-    vx = vx / v * want; vy = vy / v * want;
-    B[i + 2] = vx; B[i + 3] = vy;
-    B[i] = x + vx * dt * cfg.speed; B[i + 1] = y + vy * dt * cfg.speed;
-  }
-}
+  g.fillStyle = grad;
+  g.fillRect(0, 0, W, H);
 
-let last = performance.now();
-function frame(now) {
-  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)) * 60;   // in 60 Hz frames
-  last = now;
-  step(dt);
-  g.fillStyle = sky; g.fillRect(0, 0, W, H);
-  // Each bird is a short dark stroke along its heading.
-  g.strokeStyle = cfg.dawn ? 'rgba(24,26,44,0.9)' : 'rgba(10,9,20,0.92)';
-  g.lineWidth = 1.6; g.lineCap = 'round';
+  // Soft atmospheric horizon sun glow
+  const sx = W * (cfg.dawn ? 0.72 : 0.28), sy = H * 0.87;
+  const sun = g.createRadialGradient(sx, sy, 4, sx, sy, H * 0.45);
+  sun.addColorStop(0.00, cfg.dawn ? 'rgba(255, 248, 224, 0.85)' : 'rgba(255, 232, 180, 0.80)');
+  sun.addColorStop(0.18, cfg.dawn ? 'rgba(255, 210, 175, 0.35)' : 'rgba(255, 165, 108, 0.38)');
+  sun.addColorStop(0.55, 'rgba(215, 110, 95, 0.08)');
+  sun.addColorStop(1.00, 'rgba(0, 0, 0, 0)');
+  g.fillStyle = sun;
+  g.fillRect(0, 0, W, H);
+
+  // Soft seamless atmospheric twilight cloud glow bands (NO hard oval pill shapes!)
+  for (let i = 0; i < 4; i++) {
+    const cy = H * (0.28 + i * 0.13);
+    const bandH = H * (0.06 + (i % 2) * 0.04);
+    const cg = g.createLinearGradient(0, cy - bandH, 0, cy + bandH);
+    const col = cfg.dawn ? '255, 218, 198' : '255, 165, 128';
+    cg.addColorStop(0.0, `rgba(${col}, 0)`);
+    cg.addColorStop(0.5, `rgba(${col}, 0.065)`);
+    cg.addColorStop(1.0, `rgba(${col}, 0)`);
+    g.fillStyle = cg;
+    g.fillRect(0, cy - bandH, W, bandH * 2);
+  }
+
+  // Distant atmospheric ridge
+  g.fillStyle = cfg.dawn ? 'rgba(42, 46, 74, 0.58)' : 'rgba(38, 24, 42, 0.62)';
   g.beginPath();
-  for (let i = 0; i < B.length; i += 4) {
-    g.moveTo(B[i], B[i + 1]);
-    g.lineTo(B[i] - B[i + 2] * 1.5, B[i + 1] - B[i + 3] * 1.5);
+  g.moveTo(0, H);
+  for (let x = 0; x <= W; x += 24) {
+    const nx = x / W;
+    g.lineTo(x, H * 0.895 - Math.sin(nx * 4.1 + 0.8) * H * 0.025 - Math.cos(nx * 9.2) * H * 0.008);
   }
-  g.stroke();
-  requestAnimationFrame(frame);
+  g.lineTo(W, H);
+  g.closePath();
+  g.fill();
+
+  // Foreground dark horizon silhouette
+  g.fillStyle = cfg.dawn ? '#171c2b' : '#140f1a';
+  g.beginPath();
+  g.moveTo(0, H);
+  for (let x = 0; x <= W; x += 18) {
+    const nx = x / W;
+    const ridge = H * 0.935 + Math.sin(nx * 3.2 - 0.5) * H * 0.022 + Math.sin(nx * 15.0) * 3.5;
+    g.lineTo(x, ridge);
+  }
+  g.lineTo(W, H);
+  g.closePath();
+  g.fill();
 }
 
+// Flat typed arrays for ultra-fast zero-GC boids
+let N = 0;
+let px, py, vx, vy, phase, depth, groupId;
+
+function initBoids(count) {
+  N = Math.max(100, Math.min(3000, Math.round(count)));
+  px = new Float32Array(N);
+  py = new Float32Array(N);
+  vx = new Float32Array(N);
+  vy = new Float32Array(N);
+  phase = new Float32Array(N);
+  depth = new Float32Array(N);
+  groupId = new Uint8Array(N);
+
+  // Spawn inside 2 lush murmuration ribbons so frame 1 looks immediately poetic!
+  for (let i = 0; i < N; i++) {
+    const grp = i < N * 0.62 ? 0 : 1;
+    groupId[i] = grp;
+    const t = (i / N) * Math.PI * 2;
+    const cx = W * (grp === 0 ? 0.44 : 0.64) + Math.cos(t * 2.0) * W * 0.18;
+    const cy = H * (grp === 0 ? 0.42 : 0.36) + Math.sin(t * 3.0) * H * 0.12;
+    const spread = 55 + Math.random() * 85;
+    const a = Math.random() * Math.PI * 2;
+    px[i] = cx + Math.cos(a) * spread * 1.4;
+    py[i] = cy + Math.sin(a) * spread * 0.7;
+    const ang = t + 0.6 + (Math.random() - 0.5) * 0.5;
+    const spd = 95 + Math.random() * 55;
+    vx[i] = Math.cos(ang) * spd;
+    vy[i] = Math.sin(ang) * spd;
+    phase[i] = Math.random() * Math.PI * 2;
+    depth[i] = 0.52 + Math.random() * 0.72;
+  }
+}
+
+// Fast spatial hash grid
+let cellSz = 64, cols = 1, rows = 1;
+let head = new Int32Array(1), nextIdx = new Int32Array(1);
+
+function resize() {
+  const prevW = W, prevH = H;
+  W = Math.max(320, Math.round(innerWidth));
+  H = Math.max(200, Math.round(innerHeight));
+  canvas.width = W;
+  canvas.height = H;
+  bakeSky();
+  if (N === 0) {
+    initBoids(cfg.count);
+  } else if (prevW > 0 && prevH > 0 && (prevW !== W || prevH !== H)) {
+    const sx = W / prevW, sy = H / prevH;
+    for (let i = 0; i < N; i++) {
+      px[i] *= sx;
+      py[i] *= sy;
+    }
+  }
+}
+resize();
 addEventListener('resize', resize);
+
+let mouse = { x: -9999, y: -9999, active: false, repel: 0 };
 addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; });
 addEventListener('mouseleave', () => { mouse.active = false; });
-addEventListener('mousedown', e => {
-  for (let i = 0; i < B.length; i += 4) {
-    const dx = B[i] - e.clientX, dy = B[i + 1] - e.clientY, d = Math.hypot(dx, dy);
-    if (d < 380 && d > 0.5) { const k = (1 - d / 380) * 9 / d; B[i + 2] += dx * k; B[i + 3] += dy * k; }
+addEventListener('mousedown', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.repel = 1.0; });
+
+let clock = 0, lastTick = performance.now(), lastDraw = 0;
+
+function stepBoids(dt) {
+  const reach = Math.max(30, cfg.reach);
+  cellSz = Math.max(40, Math.round(reach));
+  cols = Math.ceil(W / cellSz) + 2;
+  rows = Math.ceil(H / cellSz) + 2;
+  const totalCells = cols * rows;
+  if (head.length < totalCells) head = new Int32Array(totalCells);
+  if (nextIdx.length < N) nextIdx = new Int32Array(N);
+  head.fill(-1, 0, totalCells);
+
+  for (let i = 0; i < N; i++) {
+    const cx = Math.max(0, Math.min(cols - 1, Math.floor(px[i] / cellSz) + 1));
+    const cy = Math.max(0, Math.min(rows - 1, Math.floor(py[i] / cellSz) + 1));
+    const c = cy * cols + cx;
+    nextIdx[i] = head[c];
+    head[c] = i;
   }
-});
 
-window.undertow?.on('prop', ({ name, value }) => {
-  if (!(name in cfg)) return;
-  cfg[name] = value;
-  if (name === 'count') fit();
-  if (name === 'dawn') paintSky();
-});
+  // Two gracefully weaving murmuration core attractors (figure-8 aerial dance)
+  const t = clock * 0.24 * cfg.speed;
+  const ax0 = W * (0.50 + 0.27 * Math.sin(t * 1.05));
+  const ay0 = H * (0.41 + 0.16 * Math.sin(t * 1.9 + 0.6));
+  const ax1 = W * (0.50 + 0.25 * Math.cos(t * 0.88 + 1.4));
+  const ay1 = H * (0.38 + 0.15 * Math.sin(t * 1.55 + 2.2));
 
-resize();
+  const r2 = reach * reach;
+  const sepR2 = Math.min(340, r2 * 0.16);
+  const maxSpd = 185 * cfg.speed;
+  const minSpd = 75 * cfg.speed;
+
+  for (let i = 0; i < N; i++) {
+    const x = px[i], y = py[i];
+    const cx = Math.max(1, Math.min(cols - 2, Math.floor(x / cellSz) + 1));
+    const cy = Math.max(1, Math.min(rows - 2, Math.floor(y / cellSz) + 1));
+
+    let sx = 0, sy = 0, ax = 0, ay = 0, gx = 0, gy = 0, cnt = 0;
+
+    // Sample up to 14 local neighbors for fluid murmuration waves at O(N) cost
+    for (let oy = -1; oy <= 1 && cnt < 14; oy++) {
+      const rowOff = (cy + oy) * cols;
+      for (let ox = -1; ox <= 1 && cnt < 14; ox++) {
+        let j = head[rowOff + cx + ox];
+        while (j !== -1 && cnt < 14) {
+          if (j !== i) {
+            const dx = px[j] - x, dy = py[j] - y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < r2 && d2 > 0.1) {
+              cnt++;
+              ax += vx[j]; ay += vy[j];
+              gx += px[j]; gy += py[j];
+              if (d2 < sepR2) {
+                const inv = 1.0 / (d2 + 8.0);
+                sx -= dx * inv;
+                sy -= dy * inv;
+              }
+            }
+          }
+          j = nextIdx[j];
+        }
+      }
+    }
+
+    let fx = 0, fy = 0;
+    if (cnt > 0) {
+      const inv = 1 / cnt;
+      fx += (ax * inv - vx[i]) * 2.4;
+      fy += (ay * inv - vy[i]) * 2.4;
+      fx += (gx * inv - x) * 1.35;
+      fy += (gy * inv - y) * 1.35;
+      fx += sx * 420;
+      fy += sy * 420;
+    }
+
+    // Pull gently toward dynamic murmuration vortex path so flock stays ribbon-like
+    const tx = groupId[i] === 0 ? ax0 : ax1;
+    const ty = groupId[i] === 0 ? ay0 : ay1;
+    fx += (tx - x) * 0.42;
+    fy += (ty - y) * 0.56;
+
+    // Soft sky/horizon margins
+    const padX = W * 0.08, padTop = H * 0.08, padBot = H * 0.79;
+    if (x < padX) fx += (padX - x) * 3.5;
+    if (x > W - padX) fx -= (x - (W - padX)) * 3.5;
+    if (y < padTop) fy += (padTop - y) * 4.0;
+    if (y > padBot) fy -= (y - padBot) * 5.2;
+
+    // Hawk-like cursor scattering
+    if (mouse.active || mouse.repel > 0.01) {
+      const dx = x - mouse.x, dy = y - mouse.y;
+      const d2 = dx * dx + dy * dy;
+      const rad = mouse.repel > 0.01 ? 260 : 145;
+      if (d2 < rad * rad && d2 > 1) {
+        const d = Math.sqrt(d2);
+        const f = (1 - d / rad) * (mouse.repel > 0.01 ? 1200 : 520);
+        fx += (dx / d) * f;
+        fy += (dy / d) * f;
+      }
+    }
+
+    vx[i] += fx * dt;
+    vy[i] += fy * dt;
+    const spd = Math.hypot(vx[i], vy[i]) + 1e-4;
+    const clamped = Math.max(minSpd, Math.min(maxSpd, spd));
+    vx[i] = (vx[i] / spd) * clamped;
+    vy[i] = (vy[i] / spd) * clamped;
+    px[i] += vx[i] * dt * depth[i];
+    py[i] += vy[i] * dt * depth[i];
+    phase[i] += dt * (8.5 + spd * 0.035);
+  }
+}
+
+// Pre-warm a few frames so the flock is already flowing smoothly on frame 1
+for (let k = 0; k < 24; k++) stepBoids(0.025);
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 16.5) return;
+  lastDraw = now;
+  if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) resize();
+
+  const dt = Math.min(0.035, Math.max(0.001, (now - lastTick) / 1000));
+  lastTick = now;
+  clock += dt;
+  mouse.repel = Math.max(0, mouse.repel - dt * 1.8);
+
+  stepBoids(dt);
+  ctx.drawImage(bgCanvas, 0, 0);
+
+  // Batch into 3 atmospheric depth tones so distant birds melt softly into the twilight haze
+  const tones = cfg.dawn
+    ? ['rgba(48, 52, 78, 0.36)', 'rgba(30, 32, 52, 0.68)', 'rgba(18, 20, 34, 0.92)']
+    : ['rgba(56, 36, 56, 0.36)', 'rgba(30, 19, 34, 0.70)', 'rgba(15, 10, 20, 0.94)'];
+
+  for (let band = 0; band < 3; band++) {
+    const lo = band === 0 ? 0 : (band === 1 ? 0.72 : 0.98);
+    const hi = band === 0 ? 0.72 : (band === 1 ? 0.98 : 2.0);
+    ctx.fillStyle = tones[band];
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const dp = depth[i];
+      if (dp < lo || dp >= hi) continue;
+      const x = px[i], y = py[i];
+      const spd = Math.hypot(vx[i], vy[i]) + 1e-4;
+      const ux = vx[i] / spd, uy = vy[i] / spd; // forward unit vector
+      const nx = -uy, ny = ux;                 // wing-span perpendicular
+
+      const sz = 1.6 + dp * 2.1;
+      const flap = Math.sin(phase[i]);
+      const span = sz * (2.35 - Math.abs(flap) * 0.45);
+      const sweep = -sz * 0.65 + flap * sz * 1.15;
+
+      // Crisp slender gull-wing starling silhouette (graceful thin arched wings, no kite/diamond bulk!)
+      const noseX = x + ux * sz * 0.85, noseY = y + uy * sz * 0.85;
+      const tailX = x - ux * sz * 1.05, tailY = y - uy * sz * 1.05;
+      const rTipX = x + ux * sweep + nx * span;
+      const rTipY = y + uy * sweep + ny * span;
+      const lTipX = x + ux * sweep - nx * span;
+      const lTipY = y + uy * sweep - ny * span;
+
+      ctx.moveTo(noseX, noseY);
+      ctx.quadraticCurveTo(x + ux * (sz * 0.45 + flap * sz * 0.25) + nx * span * 0.55, y + uy * (sz * 0.45 + flap * sz * 0.25) + ny * span * 0.55, rTipX, rTipY);
+      ctx.quadraticCurveTo(x + ux * (sz * 0.05 + flap * sz * 0.15) + nx * span * 0.35, y + uy * (sz * 0.05 + flap * sz * 0.15) + ny * span * 0.35, x - ux * sz * 0.25 + nx * sz * 0.18, y - uy * sz * 0.25 + ny * sz * 0.18);
+      ctx.lineTo(tailX, tailY);
+      ctx.lineTo(x - ux * sz * 0.25 - nx * sz * 0.18, y - uy * sz * 0.25 - ny * sz * 0.18);
+      ctx.quadraticCurveTo(x + ux * (sz * 0.05 + flap * sz * 0.15) - nx * span * 0.35, y + uy * (sz * 0.05 + flap * sz * 0.15) - ny * span * 0.35, lTipX, lTipY);
+      ctx.quadraticCurveTo(x + ux * (sz * 0.45 + flap * sz * 0.25) - nx * span * 0.55, y + uy * (sz * 0.45 + flap * sz * 0.25) - ny * span * 0.55, noseX, noseY);
+    }
+    ctx.fill();
+  }
+}
 requestAnimationFrame(frame);
+
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'dawn') {
+      cfg.dawn = Boolean(value);
+      bakeSky();
+    } else if (name in cfg) {
+      cfg[name] = Number(value);
+      if (name === 'count') initBoids(cfg.count);
+    }
+  });
+}
 </script>

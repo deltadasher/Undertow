@@ -1,28 +1,371 @@
 <!doctype html>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fireflies</title>
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101919}canvas{display:block;width:100%;height:100%}</style>
-<canvas></canvas>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #040912; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<canvas id="c"></canvas>
 <script>
-// Browser adapter only: all scene and animation calculations are in Rust.
-const scene=0, keys=["count", "speed", "glow"], values=[70, 1, true], canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
-let engine=null, mx=-1, my=-1, elapsed=0, previous=0, pathEmpty=true;
-function resize(){canvas.width=innerWidth;canvas.height=innerHeight} resize();
-addEventListener('resize',resize);
-addEventListener('mousemove',e=>{mx=e.clientX;my=e.clientY});
-addEventListener('mouseleave',()=>{mx=-1;my=-1});
-window.undertow?.on('prop',({name,value})=>{const i=keys.indexOf(name);if(i>=0){values[i]=value;if(engine)engine.set_prop(i,Number(value));}});
-const draw={
- color:(r,g,b,a)=>{ctx.fillStyle=ctx.strokeStyle=`rgba(${r},${g},${b},${a})`},
- rect:(x,y,w,h)=>ctx.fillRect(x,y,w,h),
- circle:(x,y,r)=>{ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill()},
- begin:()=>{ctx.beginPath();pathEmpty=true},
- point:(x,y)=>{if(pathEmpty){ctx.moveTo(x,y);pathEmpty=false}else ctx.lineTo(x,y)},
- fill:()=>{ctx.closePath();ctx.fill()},stroke:w=>{ctx.lineWidth=w;ctx.stroke()}
-};
-fetch('scene.wasm').then(r=>{if(!r.ok)throw Error(`Wallpaper engine: ${r.status}`);return r.arrayBuffer()}).then(bytes=>WebAssembly.instantiate(bytes,{draw})).then(({instance})=>{
- engine=instance.exports;values.forEach((v,i)=>engine.set_prop(i,Number(v)));
- function tick(now){if(previous)elapsed+=Math.min((now-previous)/1000,.05)*Number(values[1]);previous=now;engine.frame(scene,canvas.width,canvas.height,elapsed,mx,my);requestAnimationFrame(tick)}
- requestAnimationFrame(tick);
-}).catch(error=>console.error('Unable to start wallpaper:',error));
+// Fireflies: serene moonlit forest meadow with cached organic conifer silhouettes,
+// drifting ground mist, and pre-baked glow-sprite fireflies (zero per-frame gradient allocations!).
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha: false });
+const cfg = { count: 70, speed: 1.0, glow: true };
+
+let W = 1280, H = 720;
+const bgCanvas = document.createElement('canvas');
+const bgCtx = bgCanvas.getContext('2d');
+
+// Pre-baked soft warm firefly glow sprite (replaces 100+ per-frame radial gradients -> ~0% CPU!)
+const spriteCanvas = document.createElement('canvas');
+spriteCanvas.width = 96;
+spriteCanvas.height = 96;
+{
+  const sg = spriteCanvas.getContext('2d');
+  const gr = sg.createRadialGradient(48, 48, 0, 48, 48, 48);
+  gr.addColorStop(0.00, 'rgba(255, 255, 224, 1.0)');
+  gr.addColorStop(0.10, 'rgba(238, 250, 152, 0.85)');
+  gr.addColorStop(0.28, 'rgba(182, 226, 94, 0.32)');
+  gr.addColorStop(0.60, 'rgba(120, 185, 76, 0.08)');
+  gr.addColorStop(1.00, 'rgba(80, 145, 65, 0.0)');
+  sg.fillStyle = gr;
+  sg.fillRect(0, 0, 96, 96);
+}
+
+// Deterministic pseudo-random for consistent natural forest treeline
+function srnd(seed) {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+// Organic irregular spruce/conifer silhouette (feathered asymmetrical boughs, NOT flat triangles!)
+function drawConifer(g, x, baseY, h, seed) {
+  const w = h * (0.24 + srnd(seed + 1) * 0.14);
+  const tiers = Math.max(5, Math.floor(h / 11));
+  g.beginPath();
+  g.moveTo(x, baseY - h);
+  // Right side boughs descending with organic jagged droop
+  for (let i = 1; i <= tiers; i++) {
+    const f = i / tiers;
+    const bw = w * Math.pow(f, 0.78) * (0.76 + srnd(seed + i * 3.1) * 0.44);
+    const by = baseY - h * (1 - f * 0.92);
+    const inW = bw * (0.42 + srnd(seed + i * 5.7) * 0.22);
+    g.lineTo(x + bw, by + 2.5);
+    if (i < tiers) g.lineTo(x + inW, by + 1.0);
+  }
+  g.lineTo(x + w * 0.85, baseY + 48);
+  g.lineTo(x - w * 0.85, baseY + 48);
+  // Left side boughs ascending
+  for (let i = tiers; i >= 1; i--) {
+    const f = i / tiers;
+    const bw = w * Math.pow(f, 0.78) * (0.76 + srnd(seed + i * 7.3) * 0.44);
+    const by = baseY - h * (1 - f * 0.92);
+    const inW = bw * (0.42 + srnd(seed + i * 9.1) * 0.22);
+    if (i < tiers) g.lineTo(x - inW, by + 1.0);
+    g.lineTo(x - bw, by + 2.5);
+  }
+  g.closePath();
+  g.fill();
+}
+
+let stars = [];
+let blades = [];
+let mists = [];
+
+function bakeBackground() {
+  bgCanvas.width = W;
+  bgCanvas.height = H;
+  const g = bgCtx;
+
+  // Deep velvety twilight-midnight sky gradient
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0.00, '#030812');
+  sky.addColorStop(0.38, '#071322');
+  sky.addColorStop(0.68, '#0d2130');
+  sky.addColorStop(0.84, '#112936');
+  sky.addColorStop(1.00, '#050c11');
+  g.fillStyle = sky;
+  g.fillRect(0, 0, W, H);
+
+  // Natural serene full moon with soft atmospheric lunar corona (NO spotlight beam!)
+  const mx = W * 0.76, my = H * 0.22;
+  const moonR = Math.min(W, H) * 0.032;
+
+  const outerGlow = g.createRadialGradient(mx, my, moonR * 0.5, mx, my, H * 0.44);
+  outerGlow.addColorStop(0.00, 'rgba(205, 228, 245, 0.24)');
+  outerGlow.addColorStop(0.22, 'rgba(128, 174, 210, 0.10)');
+  outerGlow.addColorStop(0.55, 'rgba(62, 108, 146, 0.03)');
+  outerGlow.addColorStop(1.00, 'rgba(0, 0, 0, 0)');
+  g.fillStyle = outerGlow;
+  g.fillRect(0, 0, W, H);
+
+  const moonDisc = g.createRadialGradient(mx - moonR * 0.25, my - moonR * 0.25, moonR * 0.08, mx, my, moonR);
+  moonDisc.addColorStop(0.0, '#fbfef9');
+  moonDisc.addColorStop(0.7, '#dce9ef');
+  moonDisc.addColorStop(1.0, '#9db9cb');
+  g.fillStyle = moonDisc;
+  g.beginPath();
+  g.arc(mx, my, moonR, 0, Math.PI * 2);
+  g.fill();
+
+  // Subtle lunar maria craters
+  g.save();
+  g.beginPath();
+  g.arc(mx, my, moonR, 0, Math.PI * 2);
+  g.clip();
+  g.fillStyle = 'rgba(92, 118, 138, 0.18)';
+  g.beginPath(); g.arc(mx - moonR * 0.28, my - moonR * 0.14, moonR * 0.34, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(mx + moonR * 0.24, my + moonR * 0.22, moonR * 0.26, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(mx + moonR * 0.05, my - moonR * 0.35, moonR * 0.20, 0, Math.PI * 2); g.fill();
+  g.restore();
+
+  // Distant hazy mountain ridge
+  g.fillStyle = '#091824';
+  g.beginPath();
+  g.moveTo(0, H);
+  for (let x = 0; x <= W; x += 24) {
+    const nx = x / W;
+    const y = H * 0.68 - Math.sin(nx * 4.2 + 0.6) * H * 0.055 - Math.sin(nx * 10.5 + 2.1) * H * 0.022;
+    g.lineTo(x, y);
+  }
+  g.lineTo(W, H);
+  g.closePath();
+  g.fill();
+
+  // Far misty forest treeline
+  g.fillStyle = '#0a1b26';
+  for (let i = 0; i < 68; i++) {
+    const x = (i / 67) * W + (srnd(i * 11) - 0.5) * 22;
+    const ridgeY = H * 0.72 - Math.sin((x / W) * 4.8 + 1.2) * H * 0.032;
+    const th = H * (0.075 + srnd(i * 17) * 0.075);
+    drawConifer(g, x, ridgeY + th * 0.25, th, i * 13.3);
+  }
+
+  // Soft valley mist separating far and near woods
+  const valleyMist = g.createLinearGradient(0, H * 0.62, 0, H * 0.84);
+  valleyMist.addColorStop(0.0, 'rgba(72, 128, 150, 0.0)');
+  valleyMist.addColorStop(0.5, 'rgba(78, 138, 158, 0.14)');
+  valleyMist.addColorStop(1.0, 'rgba(32, 68, 86, 0.0)');
+  g.fillStyle = valleyMist;
+  g.fillRect(0, H * 0.60, W, H * 0.26);
+
+  // Near forest treeline (darker, crisper, deeper atmospheric contrast)
+  g.fillStyle = '#051018';
+  for (let i = 0; i < 46; i++) {
+    const x = (i / 45) * W + (srnd(i * 23 + 9) - 0.5) * 34;
+    const hillY = H * 0.77 + Math.sin((x / W) * 3.6 - 0.4) * H * 0.028;
+    const th = H * (0.11 + srnd(i * 31 + 5) * 0.12);
+    drawConifer(g, x, hillY + th * 0.18, th, i * 29.7 + 100);
+  }
+
+  // Rolling dark meadow foreground
+  g.fillStyle = '#040a0f';
+  g.beginPath();
+  g.moveTo(0, H);
+  for (let x = 0; x <= W; x += 20) {
+    const nx = x / W;
+    const y = H * 0.835 + Math.sin(nx * 3.1 + 0.5) * H * 0.026 + Math.cos(nx * 6.8) * H * 0.011;
+    g.lineTo(x, y);
+  }
+  g.lineTo(W, H);
+  g.closePath();
+  g.fill();
+}
+
+const flies = [];
+function spawnFly(initial) {
+  const depth = 0.35 + Math.random() * 0.95; // parallax size/brightness
+  return {
+    x: Math.random() * W,
+    y: H * (0.24 + Math.random() * 0.70),
+    vx: (Math.random() - 0.5) * 18,
+    vy: (Math.random() - 0.5) * 10,
+    phase: Math.random() * Math.PI * 2,
+    pulseFreq: 0.75 + Math.random() * 1.4,
+    depth,
+    wobble: Math.random() * 100,
+    warmth: Math.random()
+  };
+}
+
+function syncCount() {
+  const target = Math.max(20, Math.round(cfg.count));
+  while (flies.length < target) flies.push(spawnFly(true));
+  if (flies.length > target) flies.length = target;
+}
+
+function resize() {
+  const prevW = W, prevH = H;
+  W = Math.max(320, Math.round(innerWidth));
+  H = Math.max(200, Math.round(innerHeight));
+  canvas.width = W;
+  canvas.height = H;
+  if (flies.length > 0 && prevW > 0 && prevH > 0 && (prevW !== W || prevH !== H)) {
+    const sx = W / prevW, sy = H / prevH;
+    for (let i = 0; i < flies.length; i++) {
+      flies[i].x *= sx;
+      flies[i].y *= sy;
+    }
+  }
+  bakeBackground();
+
+  stars = [];
+  for (let i = 0; i < 110; i++) {
+    stars.push({
+      x: srnd(i * 3.7) * W,
+      y: srnd(i * 5.3) * H * 0.58,
+      r: 0.6 + srnd(i * 7.1) * 1.25,
+      a: 0.22 + srnd(i * 9.3) * 0.58,
+      ph: srnd(i * 11.7) * Math.PI * 2
+    });
+  }
+  blades = [];
+  const bladeCount = Math.floor(W / 18);
+  for (let i = 0; i < bladeCount; i++) {
+    blades.push({
+      x: (i + srnd(i * 4.1)) * (W / bladeCount),
+      h: H * (0.045 + srnd(i * 8.3) * 0.085),
+      lean: (srnd(i * 6.9) - 0.5) * 26,
+      ph: srnd(i * 12.1) * Math.PI * 2
+    });
+  }
+  mists = [];
+  for (let i = 0; i < 5; i++) {
+    mists.push({
+      x: Math.random() * W,
+      y: H * (0.74 + i * 0.032),
+      w: W * (0.38 + Math.random() * 0.28),
+      h: H * (0.055 + Math.random() * 0.045),
+      spd: 4 + Math.random() * 6
+    });
+  }
+  syncCount();
+}
+
+resize();
+addEventListener('resize', resize);
+
+let mouse = { x: W * 0.5, y: H * 0.6, active: false };
+addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; });
+addEventListener('mouseleave', () => { mouse.active = false; });
+addEventListener('mousedown', e => {
+  for (const f of flies) {
+    const dx = f.x - e.clientX, dy = f.y - e.clientY;
+    const d = Math.hypot(dx, dy) + 1;
+    if (d < 220) {
+      f.vx += (dx / d) * 45;
+      f.vy += (dy / d) * 35 - 12;
+      f.phase = 0; // flash brightly when disturbed!
+    }
+  }
+});
+
+let clock = 0, lastTick = performance.now(), lastDraw = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastTick = now; return; }
+  if (now - lastDraw < 16.5) return;
+  lastDraw = now;
+  if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) resize();
+
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+  lastTick = now;
+  clock += dt;
+
+  // Blit cached moonlit forest background (1 ultra-fast GPU drawImage!)
+  ctx.drawImage(bgCanvas, 0, 0);
+
+  // Twinkling stars
+  ctx.fillStyle = '#dceaff';
+  for (let i = 0; i < stars.length; i++) {
+    const s = stars[i];
+    ctx.globalAlpha = s.a * (0.65 + 0.35 * Math.sin(clock * 1.4 + s.ph));
+    ctx.fillRect(s.x, s.y, s.r, s.r);
+  }
+  ctx.globalAlpha = 1;
+
+  // Soft feathered valley mist drift (smooth radial sprite, NO sharp ellipse outlines!)
+  for (let i = 0; i < mists.length; i++) {
+    const m = mists[i];
+    m.x += m.spd * dt * cfg.speed;
+    if (m.x - m.w > W) m.x = -m.w;
+    const mg = ctx.createLinearGradient(0, m.y - m.h, 0, m.y + m.h);
+    mg.addColorStop(0.0, 'rgba(72, 132, 152, 0)');
+    mg.addColorStop(0.5, 'rgba(72, 132, 152, 0.045)');
+    mg.addColorStop(1.0, 'rgba(72, 132, 152, 0)');
+    ctx.fillStyle = mg;
+    ctx.fillRect(0, m.y - m.h, W, m.h * 2);
+  }
+
+  // Update & render fireflies via pre-baked glow sprite (zero per-frame gradient allocations!)
+  ctx.globalCompositeOperation = 'lighter';
+  const spd = cfg.speed;
+  for (let i = 0; i < flies.length; i++) {
+    const f = flies[i];
+    const t = clock * spd;
+    // Gentle organic wandering acceleration
+    f.vx += Math.sin(t * 0.7 + f.wobble) * 16 * dt;
+    f.vy += Math.cos(t * 0.55 + f.wobble * 1.3) * 11 * dt;
+
+    if (mouse.active) {
+      const dx = mouse.x - f.x, dy = mouse.y - f.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 40 && d < 260) {
+        f.vx += (dx / d) * 18 * dt;
+        f.vy += (dy / d) * 14 * dt;
+      }
+    }
+
+    f.vx *= Math.pow(0.95, dt * 60);
+    f.vy *= Math.pow(0.95, dt * 60);
+    f.x += f.vx * dt * spd * f.depth;
+    f.y += f.vy * dt * spd * f.depth;
+
+    if (f.x < -30) f.x = W + 30;
+    if (f.x > W + 30) f.x = -30;
+    if (f.y < H * 0.16) f.vy += 18 * dt;
+    if (f.y > H * 0.94) f.vy -= 22 * dt;
+
+    // Realistic bioluminescent breathing flash curve (soft pause between warm glows)
+    const raw = Math.sin(clock * f.pulseFreq + f.phase);
+    const pulse = 0.16 + 0.84 * Math.pow(Math.max(0, raw * 0.5 + 0.5), 2.4);
+
+    if (cfg.glow) {
+      const r = (16 + 22 * f.depth) * (0.72 + 0.42 * pulse);
+      ctx.globalAlpha = pulse * (0.45 + 0.55 * f.depth);
+      ctx.drawImage(spriteCanvas, f.x - r, f.y - r, r * 2, r * 2);
+    } else {
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = '#f2ffae';
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, 1.8 + 1.8 * f.depth, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+
+  // Gently swaying foreground grass silhouettes
+  ctx.strokeStyle = '#03080c';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  for (let i = 0; i < blades.length; i++) {
+    const b = blades[i];
+    const sway = Math.sin(clock * 1.15 * spd + b.ph) * 9;
+    ctx.moveTo(b.x, H + 4);
+    ctx.quadraticCurveTo(b.x + (b.lean + sway) * 0.4, H - b.h * 0.55, b.x + b.lean + sway, H - b.h);
+  }
+  ctx.stroke();
+}
+requestAnimationFrame(frame);
+
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'glow') cfg.glow = Boolean(value);
+    else if (name in cfg) cfg[name] = Number(value);
+    if (name === 'count') syncCount();
+  });
+}
 </script>

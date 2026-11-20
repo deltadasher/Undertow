@@ -1,28 +1,188 @@
 <!doctype html>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Loom</title>
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101919}canvas{display:block;width:100%;height:100%}</style>
-<canvas></canvas>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #090d14; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<canvas id="c"></canvas>
 <script>
-// Browser adapter only: all scene and animation calculations are in Rust.
-const scene=2, keys=["density", "speed", "copper"], values=[90, 1, true], canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
-let engine=null, mx=-1, my=-1, elapsed=0, previous=0, pathEmpty=true;
-function resize(){canvas.width=innerWidth;canvas.height=innerHeight} resize();
-addEventListener('resize',resize);
-addEventListener('mousemove',e=>{mx=e.clientX;my=e.clientY});
-addEventListener('mouseleave',()=>{mx=-1;my=-1});
-window.undertow?.on('prop',({name,value})=>{const i=keys.indexOf(name);if(i>=0){values[i]=value;if(engine)engine.set_prop(i,Number(value));}});
-const draw={
- color:(r,g,b,a)=>{ctx.fillStyle=ctx.strokeStyle=`rgba(${r},${g},${b},${a})`},
- rect:(x,y,w,h)=>ctx.fillRect(x,y,w,h),
- circle:(x,y,r)=>{ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill()},
- begin:()=>{ctx.beginPath();pathEmpty=true},
- point:(x,y)=>{if(pathEmpty){ctx.moveTo(x,y);pathEmpty=false}else ctx.lineTo(x,y)},
- fill:()=>{ctx.closePath();ctx.fill()},stroke:w=>{ctx.lineWidth=w;ctx.stroke()}
-};
-fetch('scene.wasm').then(r=>{if(!r.ok)throw Error(`Wallpaper engine: ${r.status}`);return r.arrayBuffer()}).then(bytes=>WebAssembly.instantiate(bytes,{draw})).then(({instance})=>{
- engine=instance.exports;values.forEach((v,i)=>engine.set_prop(i,Number(v)));
- function tick(now){if(previous)elapsed+=Math.min((now-previous)/1000,.05)*Number(values[1]);previous=now;engine.frame(scene,canvas.width,canvas.height,elapsed,mx,my);requestAnimationFrame(tick)}
- requestAnimationFrame(tick);
-}).catch(error=>console.error('Unable to start wallpaper:',error));
+// Loom: moody architectural flowing silk drapery with soft anisotropic specular folds
+// and delicate luminous woven copper/slate threads (calm, sumptuous, zero eye-straining moire!).
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
+const cfg = { density: 90, speed: 1.0, copper: true };
+
+const VERT = `#version 300 es
+in vec2 p;
+out vec2 vUv;
+void main() {
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+const FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uDensity;
+uniform float uCopper;
+uniform vec2 uMouse;
+
+// Smooth sculptural flowing cloth heightfield (wide graceful silk waves)
+float clothHeight(vec2 p, float t, vec2 mPos) {
+  float w1 = sin(p.x * 2.1 + p.y * 1.15 - t * 0.45) * 0.42;
+  float w2 = sin(p.x * 1.4 - p.y * 2.35 + t * 0.34 + 1.2) * 0.32;
+  float w3 = cos(p.x * 3.6 + p.y * 2.1 - t * 0.62) * 0.16;
+  float w4 = sin((p.x + p.y) * 5.2 + t * 0.52) * 0.06;
+
+  // Soft tactile cloth depression following cursor
+  vec2 md = p - mPos;
+  float mDip = -0.34 * exp(-dot(md, md) * 3.2);
+  return w1 + w2 + w3 + w4 + mDip;
+}
+
+void main() {
+  float aspect = uRes.x / max(uRes.y, 1.0);
+  vec2 uv = vUv;
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0) * 2.1;
+  vec2 mPos = (uMouse - 0.5) * vec2(aspect, 1.0) * 2.1;
+  float t = uTime;
+
+  // Analytic surface normal via finite differences
+  float eps = 0.015;
+  float h0 = clothHeight(p, t, mPos);
+  float hx = clothHeight(p + vec2(eps, 0.0), t, mPos);
+  float hy = clothHeight(p + vec2(0.0, eps), t, mPos);
+  vec3 N = normalize(vec3((h0 - hx) / eps * 0.48, (h0 - hy) / eps * 0.48, 1.0));
+  vec3 V = vec3(0.0, 0.0, 1.0);
+
+  // Soft dramatic studio rim lighting (warm key light from top-left, cool slate fill from bottom-right)
+  vec3 Lkey  = normalize(vec3(-0.55, 0.62, 0.56));
+  vec3 Lfill = normalize(vec3(0.65, -0.42, 0.63));
+  vec3 Hkey  = normalize(Lkey + V);
+  vec3 Hfill = normalize(Lfill + V);
+
+  float diffKey  = max(dot(N, Lkey), 0.0);
+  float diffFill = max(dot(N, Lfill), 0.0);
+
+  // Anisotropic silk sheen (elongated soft satin highlight following cloth pleats)
+  vec3 T = normalize(cross(N, vec3(0.0, 1.0, 0.0)));
+  float dotTH = dot(T, Hkey);
+  float aniso = pow(max(sqrt(max(1.0 - dotTH * dotTH, 0.0)), 0.0), 18.0) * diffKey;
+  float softSpec = pow(max(dot(N, Hkey), 0.0), 28.0) * 0.42 + pow(max(dot(N, Hfill), 0.0), 16.0) * 0.14;
+
+  // Subtle woven silk thread texture (smoothly anti-aliased, LOW contrast so it feels like luxury fabric!)
+  float threadCount = clamp(uDensity, 30.0, 180.0) * 0.42;
+  float warpCoord = (uv.y + h0 * 0.085) * threadCount;
+  float weftCoord = (uv.x + h0 * 0.055) * threadCount * aspect * 0.72;
+
+  float fWarp = abs(fract(warpCoord) - 0.5) * 2.0;
+  float fWeft = abs(fract(weftCoord) - 0.5) * 2.0;
+  float aaW = max(fwidth(warpCoord), 0.05);
+  float aaF = max(fwidth(weftCoord), 0.05);
+  float warpThread = smoothstep(0.62 + aaW, 0.15, fWarp) * clamp(1.0 - aaW * 0.85, 0.25, 1.0);
+  float weftThread = smoothstep(0.68 + aaF, 0.22, fWeft) * clamp(1.0 - aaF * 0.85, 0.25, 1.0);
+
+  // Subtle over-under satin weave shimmer (never loud or harsh!)
+  float weave = mix(0.86, 1.08, warpThread * 0.65 + weftThread * 0.35);
+
+  // Occasional fine metallic copper accent threads woven delicately into the dark slate silk
+  float rowId = floor(warpCoord);
+  float isCopper = uCopper > 0.5 ? step(0.87, fract(sin(rowId * 12.9898) * 43758.5453)) : 0.0;
+  float copperRibbon = isCopper * smoothstep(0.42 + aaW, 0.08, fWarp);
+
+  // Deep luxurious slate-indigo silk base color with deep fold shadows
+  float foldAO = smoothstep(-0.95, 0.65, h0);
+  vec3 silkDark  = vec3(0.032, 0.048, 0.068);
+  vec3 silkMid   = vec3(0.115, 0.168, 0.205);
+  vec3 silkSheen = vec3(0.52, 0.66, 0.72);
+  vec3 copperCol = vec3(0.92, 0.56, 0.34);
+
+  vec3 base = mix(silkDark, silkMid, diffKey * 0.72 + diffFill * 0.22) * (0.45 + 0.55 * foldAO) * weave;
+  // Silk satin specular glow along illuminated ridges
+  vec3 col = base + silkSheen * (aniso * 0.34 + softSpec * 0.26) * (0.35 + 0.65 * foldAO);
+  // Warm burnished-copper metallic glint on accent threads (catches light mainly on sunlit folds!)
+  float copperGlint = (0.28 + 0.85 * diffKey + 1.35 * aniso + 0.65 * softSpec) * (0.35 + 0.65 * foldAO);
+  col = mix(col, copperCol * copperGlint, copperRibbon * 0.78);
+
+  // Soft gallery vignette & clean filmic curve
+  vec2 q = uv - 0.5;
+  col *= clamp(1.0 - dot(q, q) * 0.55, 0.52, 1.0);
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+if (gl) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+  gl.bindAttribLocation(prog, 0, 'p');
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uDensity = gl.getUniformLocation(prog, 'uDensity');
+  const uCopper = gl.getUniformLocation(prog, 'uCopper');
+  const uMouse = gl.getUniformLocation(prog, 'uMouse');
+
+  function resize() {
+    canvas.width = Math.max(2, Math.round(innerWidth * 0.82));
+    canvas.height = Math.max(2, Math.round(innerHeight * 0.82));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  let mouse = [0.5, 0.5], smoothM = [0.5, 0.5];
+  addEventListener('mousemove', e => { mouse = [e.clientX / innerWidth, 1.0 - e.clientY / innerHeight]; });
+
+  let clock = 5.0, lastTick = performance.now(), lastDraw = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) { lastTick = now; return; }
+    if (now - lastDraw < 16.5) return;
+    lastDraw = now;
+
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+    lastTick = now;
+    clock += dt * cfg.speed;
+    smoothM[0] += (mouse[0] - smoothM[0]) * Math.min(1, dt * 3);
+    smoothM[1] += (mouse[1] - smoothM[1]) * Math.min(1, dt * 3);
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, clock);
+    gl.uniform1f(uDensity, cfg.density);
+    gl.uniform1f(uCopper, cfg.copper ? 1.0 : 0.0);
+    gl.uniform2f(uMouse, smoothM[0], smoothM[1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  requestAnimationFrame(frame);
+}
+
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'copper') cfg.copper = Boolean(value);
+    else if (name in cfg) cfg[name] = Number(value);
+  });
+}
 </script>

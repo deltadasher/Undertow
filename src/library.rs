@@ -52,6 +52,8 @@ impl Wallpaper {
 // Built-in presets travel inside the binary and are unpacked on start,
 // so a bare `undertow` executable is all anyone needs.
 const PRESETS: &[(&str, &[u8])] = &[
+    ("blackhole/undertow.json", include_str!("../presets/blackhole/undertow.json").as_bytes()),
+    ("blackhole/index.html", include_str!("../presets/blackhole/index.html").as_bytes()),
     ("snow/undertow.json", include_str!("../presets/snow/undertow.json").as_bytes()),
     ("snow/index.html", include_str!("../presets/snow/index.html").as_bytes()),
     ("procmon/undertow.json", include_str!("../presets/procmon/undertow.json").as_bytes()),
@@ -84,26 +86,21 @@ const PRESETS: &[(&str, &[u8])] = &[
     ("ripples/index.html", include_str!("../presets/ripples/index.html").as_bytes()),
     ("fireflies/undertow.json", include_str!("../presets/fireflies/undertow.json").as_bytes()),
     ("fireflies/index.html", include_str!("../presets/fireflies/index.html").as_bytes()),
-    ("fireflies/scene.wasm", include_bytes!("../presets/fireflies/scene.wasm")),
     ("tide/undertow.json", include_str!("../presets/tide/undertow.json").as_bytes()),
     ("tide/index.html", include_str!("../presets/tide/index.html").as_bytes()),
-    ("tide/scene.wasm", include_bytes!("../presets/tide/scene.wasm")),
     ("loom/undertow.json", include_str!("../presets/loom/undertow.json").as_bytes()),
     ("loom/index.html", include_str!("../presets/loom/index.html").as_bytes()),
-    ("loom/scene.wasm", include_bytes!("../presets/loom/scene.wasm")),
     ("dunes/undertow.json", include_str!("../presets/dunes/undertow.json").as_bytes()),
     ("dunes/index.html", include_str!("../presets/dunes/index.html").as_bytes()),
-    ("dunes/scene.wasm", include_bytes!("../presets/dunes/scene.wasm")),
     ("eclipse/undertow.json", include_str!("../presets/eclipse/undertow.json").as_bytes()),
     ("eclipse/index.html", include_str!("../presets/eclipse/index.html").as_bytes()),
-    ("eclipse/scene.wasm", include_bytes!("../presets/eclipse/scene.wasm")),
     ("rainroom/undertow.json", include_str!("../presets/rainroom/undertow.json").as_bytes()),
     ("rainroom/index.html", include_str!("../presets/rainroom/index.html").as_bytes()),
-    ("rainroom/scene.wasm", include_bytes!("../presets/rainroom/scene.wasm")),
 ];
 
 pub fn unpack_presets() {
     let root = config::preset_dir();
+    let thumbs = config::thumb_dir();
     for (rel, content) in PRESETS {
         let path = root.join(rel);
         if fs::read(&path).map(|old| old == *content).unwrap_or(false) {
@@ -112,7 +109,12 @@ pub fn unpack_presets() {
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        let _ = fs::write(&path, content);
+        if fs::write(&path, content).is_ok() {
+            // Invalidate stale cached thumbnail whenever a preset's source changes
+            if let Some(id) = rel.split('/').next() {
+                let _ = fs::remove_file(thumbs.join(format!("{id}.png")));
+            }
+        }
     }
 }
 

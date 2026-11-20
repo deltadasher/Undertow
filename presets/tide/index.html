@@ -1,28 +1,247 @@
 <!doctype html>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Tide Pools</title>
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101919}canvas{display:block;width:100%;height:100%}</style>
-<canvas></canvas>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0a2a36; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<canvas id="c"></canvas>
 <script>
-// Browser adapter only: all scene and animation calculations are in Rust.
-const scene=1, keys=["foam", "pace", "warm"], values=[true, 1, true], canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
-let engine=null, mx=-1, my=-1, elapsed=0, previous=0, pathEmpty=true;
-function resize(){canvas.width=innerWidth;canvas.height=innerHeight} resize();
-addEventListener('resize',resize);
-addEventListener('mousemove',e=>{mx=e.clientX;my=e.clientY});
-addEventListener('mouseleave',()=>{mx=-1;my=-1});
-window.undertow?.on('prop',({name,value})=>{const i=keys.indexOf(name);if(i>=0){values[i]=value;if(engine)engine.set_prop(i,Number(value));}});
-const draw={
- color:(r,g,b,a)=>{ctx.fillStyle=ctx.strokeStyle=`rgba(${r},${g},${b},${a})`},
- rect:(x,y,w,h)=>ctx.fillRect(x,y,w,h),
- circle:(x,y,r)=>{ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill()},
- begin:()=>{ctx.beginPath();pathEmpty=true},
- point:(x,y)=>{if(pathEmpty){ctx.moveTo(x,y);pathEmpty=false}else ctx.lineTo(x,y)},
- fill:()=>{ctx.closePath();ctx.fill()},stroke:w=>{ctx.lineWidth=w;ctx.stroke()}
-};
-fetch('scene.wasm').then(r=>{if(!r.ok)throw Error(`Wallpaper engine: ${r.status}`);return r.arrayBuffer()}).then(bytes=>WebAssembly.instantiate(bytes,{draw})).then(({instance})=>{
- engine=instance.exports;values.forEach((v,i)=>engine.set_prop(i,Number(v)));
- function tick(now){if(previous)elapsed+=Math.min((now-previous)/1000,.05)*Number(values[1]);previous=now;engine.frame(scene,canvas.width,canvas.height,elapsed,mx,my);requestAnimationFrame(tick)}
- requestAnimationFrame(tick);
-}).catch(error=>console.error('Unable to start wallpaper:',error));
+// Tide Pools: aerial drone view of clear turquoise coastal surf washing gently across
+// warm golden (or cool twilight) wet coastal sand, with organic wispy sea-lace froth
+// (zero geometric Voronoi tiles!), sunlit water glints, and glossy wet-sand sheen.
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
+const cfg = { foam: true, pace: 1.0, warm: true };
+
+const VERT = `#version 300 es
+in vec2 p;
+out vec2 vUv;
+void main() {
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+const FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uFoam;
+uniform float uWarm;
+uniform vec2 uMouse;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
+    mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 4; i++) {
+    v += a * vnoise(p);
+    p = m * p * 2.06;
+    a *= 0.5;
+  }
+  return v;
+}
+
+// Organic wispy coastal sea-foam lace via domain-warped ridged FBM (NO blocky Voronoi cells!)
+float seaLace(vec2 p, float t) {
+  vec2 w = vec2(fbm(p * 1.4 + vec2(0.0, t * 0.15)), fbm(p * 1.4 + vec2(4.1, -t * 0.12)));
+  float n1 = fbm(p * 3.1 + w * 1.85);
+  float n2 = fbm(p * 7.2 - w * 1.15 + vec2(t * 0.08, -t * 0.12));
+  // Thin delicate lace veins + frothy micro-bubbles
+  float web = 1.0 - abs(n1 * 2.0 - 1.0);
+  web = pow(clamp(web, 0.0, 1.0), 3.4);
+  float froth = smoothstep(0.44, 0.78, n2) * smoothstep(0.32, 0.68, n1);
+  return clamp(web * 0.85 + froth * 0.72, 0.0, 1.0);
+}
+
+void main() {
+  float aspect = uRes.x / max(uRes.y, 1.0);
+  vec2 uv = vUv;
+  float t = uTime * 0.55;
+
+  // Gently diagonal curved coastline (ocean upper-left -> sandy beach lower-right)
+  vec2 p = vec2(uv.x * aspect, uv.y);
+  // Subtle natural shoreline curve
+  float coastCoord = (1.0 - uv.y) * 0.88 + uv.x * 0.24 - 0.10;
+  float curve = sin(p.x * 1.6 + 0.4) * 0.038 + sin(p.x * 3.4 - 0.8) * 0.015;
+  float shoreDist = coastCoord + curve; // < 0.52 = ocean, > 0.52 = beach
+
+  // Two overlapping rhythmic ocean swash surges
+  float surge1 = 0.50 + 0.11 * sin(t * 0.82 + sin(p.x * 1.2) * 0.45);
+  float surge2 = 0.44 + 0.095 * sin(t * 0.82 - 2.15 + cos(p.x * 1.5) * 0.40);
+  // Subtle pointer breeze nudge
+  float mPush = (uMouse.y - 0.5) * 0.04;
+  float waveEdge = max(surge1, surge2) + mPush;
+
+  // Textured coastal sand (dry warm golden / cool silver-slate + glossy wet swash zone)
+  float sandGrain = vnoise(p * 110.0) * 0.045 + fbm(p * 12.0) * 0.06;
+  float sandRipples = sin(shoreDist * 68.0 + fbm(p * 5.0) * 2.6) * 0.015;
+
+  vec3 drySand = uWarm > 0.5 ? vec3(0.84, 0.72, 0.56) : vec3(0.62, 0.66, 0.71);
+  vec3 wetSand = uWarm > 0.5 ? vec3(0.46, 0.36, 0.27) : vec3(0.28, 0.34, 0.40);
+  drySand += sandGrain + sandRipples;
+  wetSand += sandGrain * 0.5;
+
+  // High-water wet sand sheen band extends slightly up-beach beyond the wave edge
+  float highWater = 0.64 + mPush;
+  float wetness = smoothstep(highWater + 0.06, waveEdge - 0.01, shoreDist);
+  vec3 beachCol = mix(drySand, wetSand, wetness * 0.88);
+  // Sky reflection gloss on damp receding sand
+  vec3 skyGloss = uWarm > 0.5 ? vec3(0.70, 0.84, 0.90) : vec3(0.54, 0.72, 0.88);
+  beachCol = mix(beachCol, skyGloss, wetness * 0.20 * smoothstep(highWater, waveEdge, shoreDist));
+
+  // Ocean depth from shoreline back into deep turquoise sea
+  float waterDepth = max(waveEdge - shoreDist, 0.0);
+  float inWater = smoothstep(waveEdge + 0.008, waveEdge - 0.006, shoreDist);
+
+  // Rolling surface wave normals + sunlit sparkle glints
+  vec2 wPos = p * vec2(2.6, 5.2) + vec2(0.0, -t * 0.55);
+  float wH0 = fbm(wPos);
+  float wHx = fbm(wPos + vec2(0.05, 0.0));
+  float wHy = fbm(wPos + vec2(0.0, 0.05));
+  vec3 wN = normalize(vec3((wH0 - wHx) * 4.5, (wH0 - wHy) * 5.5, 1.0));
+
+  // Rich coastal water palette: clear sunlit emerald-aqua shallows -> deep tropical teal-navy
+  vec3 deepOcean = uWarm > 0.5 ? vec3(0.02, 0.18, 0.28) : vec3(0.02, 0.13, 0.25);
+  vec3 midOcean  = uWarm > 0.5 ? vec3(0.05, 0.44, 0.52) : vec3(0.06, 0.34, 0.48);
+  vec3 shallowTint = uWarm > 0.5 ? vec3(0.24, 0.68, 0.66) : vec3(0.22, 0.56, 0.66);
+
+  vec3 oceanCol = mix(shallowTint, midOcean, smoothstep(0.03, 0.24, waterDepth));
+  oceanCol = mix(oceanCol, deepOcean, smoothstep(0.20, 0.58, waterDepth));
+
+  // Translucent shallow water lets the sunlit wet sand glow right through near the edge!
+  float clarity = exp(-waterDepth * 11.0);
+  vec3 underwaterSand = wetSand * vec3(0.95, 1.05, 1.02) + vec3(0.08, 0.14, 0.12) * wH0;
+  oceanCol = mix(oceanCol, underwaterSand, clarity * 0.72);
+
+  // Subtle submerged sandy caustics in the clear shallows
+  float caust = pow(clamp(fbm(p * 9.5 + wN.xy * 1.2 + vec2(0.0, -t * 0.3)), 0.0, 1.0), 3.0);
+  oceanCol += vec3(0.32, 0.62, 0.58) * caust * smoothstep(0.28, 0.04, waterDepth) * smoothstep(0.0, 0.03, waterDepth) * 0.55;
+
+  // Crisp sunlit specular sparkles across water ripples
+  vec3 sunDir = normalize(vec3(0.35, 0.55, 0.76));
+  float spec = pow(max(dot(wN, sunDir), 0.0), 64.0) * 0.85 + pow(max(dot(wN, sunDir), 0.0), 14.0) * 0.14;
+  oceanCol += (uWarm > 0.5 ? vec3(1.0, 0.96, 0.88) : vec3(0.84, 0.94, 1.0)) * spec * smoothstep(0.0, 0.04, waterDepth);
+
+  // Subtle dark contact lip right under the curling leading edge of the wave
+  float lipShadow = exp(-pow((shoreDist - (waveEdge + 0.007)) / 0.011, 2.0)) * 0.26;
+  vec3 col = mix(beachCol * (1.0 - lipShadow), oceanCol, inWater);
+
+  // Organic wispy sea-foam crests & receding frothy lace (zero polygonal Voronoi cells!)
+  if (uFoam > 0.5) {
+    float lace1 = seaLace(p * 1.55 + vec2(0.0, -t * 0.14), t);
+    float lace2 = seaLace(p * 2.40 + vec2(1.7, -t * 0.22), t);
+
+    // Thick creamy white leading crest right along each surge lip
+    float crest1 = exp(-pow((shoreDist - (surge1 + mPush - 0.008)) / 0.018, 2.0)) * (0.45 + 0.85 * lace1);
+    float crest2 = exp(-pow((shoreDist - (surge2 + mPush - 0.008)) / 0.022, 2.0)) * (0.38 + 0.78 * lace2);
+
+    // Trailing wispy frothy lace web floating across the shallow turquoise water behind the crest
+    float trailZone = smoothstep(0.26, 0.01, waterDepth) * smoothstep(-0.006, 0.012, waterDepth);
+    float trailLace = lace1 * lace2 * 1.45 * trailZone;
+
+    // Gentle distant breaking whitecap line out in deeper water
+    float breakerPos = 0.22 + 0.035 * sin(t * 0.82 + 1.4 + p.x * 0.9);
+    float breaker = exp(-pow((shoreDist - breakerPos) / 0.020, 2.0)) * smoothstep(0.25, 0.82, lace2) * 0.62;
+
+    float totalFoam = clamp(crest1 * 0.95 + crest2 * 0.72 + trailLace * 0.78 + breaker, 0.0, 1.0);
+    vec3 foamCol = uWarm > 0.5 ? vec3(0.96, 0.97, 0.95) : vec3(0.88, 0.94, 0.98);
+    // Soft aqua underside tint where foam thins out
+    col = mix(col, mix(vec3(0.72, 0.88, 0.88), foamCol, smoothstep(0.15, 0.65, totalFoam)), totalFoam * 0.92);
+  }
+
+  // Subtle natural vignette & gentle filmic tone curve
+  vec2 q = uv - 0.5;
+  col *= clamp(1.0 - dot(q, q) * 0.32, 0.72, 1.0);
+  col = (col * (2.45 * col + 0.03)) / (col * (2.38 * col + 0.59) + 0.14);
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+if (gl) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+  gl.bindAttribLocation(prog, 0, 'p');
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uFoam = gl.getUniformLocation(prog, 'uFoam');
+  const uWarm = gl.getUniformLocation(prog, 'uWarm');
+  const uMouse = gl.getUniformLocation(prog, 'uMouse');
+
+  function resize() {
+    canvas.width = Math.max(2, Math.round(innerWidth * 0.72));
+    canvas.height = Math.max(2, Math.round(innerHeight * 0.72));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  let mouse = [0.5, 0.5], smoothM = [0.5, 0.5];
+  addEventListener('mousemove', e => { mouse = [e.clientX / innerWidth, 1.0 - e.clientY / innerHeight]; });
+
+  let clock = 4.0, lastTick = performance.now(), lastDraw = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) { lastTick = now; return; }
+    if (now - lastDraw < 16.5) return;
+    lastDraw = now;
+
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+    lastTick = now;
+    clock += dt * cfg.pace;
+    smoothM[0] += (mouse[0] - smoothM[0]) * Math.min(1, dt * 3);
+    smoothM[1] += (mouse[1] - smoothM[1]) * Math.min(1, dt * 3);
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, clock);
+    gl.uniform1f(uFoam, cfg.foam ? 1.0 : 0.0);
+    gl.uniform1f(uWarm, cfg.warm ? 1.0 : 0.0);
+    gl.uniform2f(uMouse, smoothM[0], smoothM[1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  requestAnimationFrame(frame);
+}
+
+if (window.undertow) {
+  window.undertow.on('prop', ({ name, value }) => {
+    if (name === 'foam' || name === 'warm') cfg[name] = Boolean(value);
+    else if (name === 'pace') cfg.pace = Number(value);
+  });
+}
 </script>

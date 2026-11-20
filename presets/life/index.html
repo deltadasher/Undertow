@@ -1,99 +1,291 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Life</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #06080c; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #05080d; }
   canvas { display: block; width: 100vw; height: 100vh; }
 </style>
 <canvas id="c"></canvas>
 <script>
-// Conway's Game of Life on a wrapping grid. Cells brighten when born and cool
-// as they age; moving the pointer seeds new cells, clicking drops a glider gun's worth of noise.
+// Life: bioluminescent GPU-rendered Conway's Game of Life with glowing rounded organism cells,
+// smooth fading phosphor energy trails, age-shifted harmonic colorimetry, and subtle auto-reseeding.
+// Move to paint live colonies; click to drop a luminous glider/burst colony.
 const canvas = document.getElementById('c');
-const g = canvas.getContext('2d');
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
 const cfg = { cell: 9, speed: 12, hue: 165 };
 
-let cols = 0, rows = 0, cur, next, age;
-let stagnant = 0, lastPop = -1;
+const VERT = `#version 300 es
+in vec2 p;
+out vec2 vUv;
+void main() {
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
 
-function reset() {
-  canvas.width = innerWidth; canvas.height = innerHeight;
-  cols = Math.ceil(innerWidth / cfg.cell); rows = Math.ceil(innerHeight / cfg.cell);
-  cur = new Uint8Array(cols * rows); next = new Uint8Array(cols * rows); age = new Uint16Array(cols * rows);
-  for (let i = 0; i < cur.length; i++) cur[i] = Math.random() < 0.18 ? 1 : 0;
+const FRAG = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uGrid; // R = alive (0..1), G = age (0..1), B = decaying phosphor trail (0..1)
+uniform vec2  uGridSize;
+uniform vec2  uRes;
+uniform float uHue;
+uniform float uTime;
+
+vec3 hsl2rgb(float h, float s, float l) {
+  h = fract(h / 360.0);
+  vec3 rgb = clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+  return l + s * (rgb - 0.5) * (1.0 - abs(2.0 * l - 1.0));
 }
 
-function sprinkle(cx, cy, radius, chance) {
-  for (let dy = -radius; dy <= radius; dy++)
-    for (let dx = -radius; dx <= radius; dx++)
-      if (dx * dx + dy * dy <= radius * radius && Math.random() < chance)
-        cur[((cy + dy + rows) % rows) * cols + (cx + dx + cols) % cols] = 1;
+void main() {
+  vec2 cellPos = vUv * uGridSize;
+  vec2 id = floor(cellPos);
+  vec2 f = fract(cellPos) - 0.5;
+  vec2 sampleUv = (id + 0.5) / uGridSize;
+
+  vec3 st = texture(uGrid, sampleUv).rgb;
+  float alive = st.r;
+  float age = st.g;
+  float trail = st.b;
+
+  // Sample immediate neighbors for soft bioluminescent ambient bleed across adjacent cells!
+  vec2 tx = 1.0 / uGridSize;
+  float nbGlow = (
+    texture(uGrid, sampleUv + vec2(tx.x, 0.0)).b +
+    texture(uGrid, sampleUv - vec2(tx.x, 0.0)).b +
+    texture(uGrid, sampleUv + vec2(0.0, tx.y)).b +
+    texture(uGrid, sampleUv - vec2(0.0, tx.y)).b
+  ) * 0.25;
+
+  // Deep obsidian bio-lab backdrop with delicate recessed grid lines
+  vec2 q = vUv - 0.5;
+  vec3 bg = vec3(0.018, 0.025, 0.036) * (1.0 - dot(q, q) * 0.55);
+  float gridLine = smoothstep(0.45, 0.50, max(abs(f.x), abs(f.y)));
+  bg += vec3(0.016, 0.024, 0.032) * gridLine;
+
+  // Smooth rounded glowing cell shape (SDF rounded square)
+  vec2 dBox = abs(f) - vec2(0.24);
+  float sdf = length(max(dBox, 0.0)) + min(max(dBox.x, dBox.y), 0.0) - 0.14;
+  float cellMask = smoothstep(0.06, -0.05, sdf);
+  float cellCore = smoothstep(0.26, 0.0, length(f));
+
+  // Age-based harmonic palette: newly born = crisp bright cyan-white, mature = rich base hue, ancient = deep complementary glow
+  float hueShift = mix(38.0, -52.0, age);
+  vec3 cellCol = hsl2rgb(uHue + hueShift, 0.86, mix(0.68, 0.48, age));
+  vec3 trailCol = hsl2rgb(uHue - 24.0, 0.78, 0.34);
+
+  vec3 col = bg;
+  // Soft phosphor trail left behind by moving gliders & oscillators
+  col += trailCol * pow(trail, 1.45) * (0.28 + 0.45 * cellMask);
+  // Ambient soft bloom from neighboring live organisms
+  col += hsl2rgb(uHue + 8.0, 0.85, 0.52) * nbGlow * 0.26;
+  // Crisp bioluminescent live cell with incandescent center
+  if (alive > 0.01) {
+    float breathe = 0.92 + 0.08 * sin(uTime * 3.0 + id.x * 0.4 + id.y * 0.3);
+    col += (cellCol * cellMask * 0.92 + mix(cellCol, vec3(1.0), 0.65) * cellCore * 0.55) * alive * breathe;
+  }
+
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  fragColor = vec4(clamp(col + dither / 255.0, 0.0, 1.0), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
 }
 
-function step() {
-  let pop = 0;
-  for (let y = 0; y < rows; y++) {
-    const up = ((y - 1 + rows) % rows) * cols, mid = y * cols, down = ((y + 1) % rows) * cols;
-    for (let x = 0; x < cols; x++) {
-      const l = (x - 1 + cols) % cols, r = (x + 1) % cols;
-      const n = cur[up + l] + cur[up + x] + cur[up + r] + cur[mid + l] + cur[mid + r] + cur[down + l] + cur[down + x] + cur[down + r];
-      const i = mid + x, alive = n === 3 || (n === 2 && cur[i]) ? 1 : 0;
-      next[i] = alive;
-      age[i] = alive ? Math.min(age[i] + 1, 400) : 0;
-      pop += alive;
+if (gl) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+  gl.bindAttribLocation(prog, 0, 'p');
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+
+  const u = {};
+  for (const k of ['uGrid', 'uGridSize', 'uRes', 'uHue', 'uTime']) u[k] = gl.getUniformLocation(prog, k);
+
+  let cols = 0, rows = 0;
+  let state = new Uint8Array(0), nextState = new Uint8Array(0);
+  let age = new Float32Array(0), trail = new Float32Array(0);
+  let texBytes = new Uint8Array(0);
+  let staleCount = 0, lastChanged = 0;
+
+  function seedRandom(density = 0.22) {
+    for (let i = 0; i < cols * rows; i++) {
+      const alive = Math.random() < density ? 1 : 0;
+      state[i] = alive;
+      age[i] = alive ? Math.random() * 0.25 : 0;
+      trail[i] = alive ? 0.9 : 0;
+    }
+    staleCount = 0;
+  }
+
+  function sprinkle(cx, cy, radius, prob) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (dx * dx + dy * dy > radius * radius) continue;
+        if (Math.random() > prob) continue;
+        const x = (cx + dx + cols * 4) % cols;
+        const y = (cy + dy + rows * 4) % rows;
+        const idx = y * cols + x;
+        state[idx] = 1;
+        age[idx] = 0;
+        trail[idx] = 1;
+      }
     }
   }
-  [cur, next] = [next, cur];
 
-  // When the board settles into still lifes and blinkers, stir it up again.
-  stagnant = Math.abs(pop - lastPop) <= 2 ? stagnant + 1 : 0;
-  lastPop = pop;
-  if (stagnant > 90 || pop < cur.length * 0.01) {
-    for (let k = 0; k < 6; k++) sprinkle(Math.random() * cols | 0, Math.random() * rows | 0, 7, 0.4);
-    stagnant = 0;
-  }
-}
+  function resize() {
+    canvas.width = Math.max(2, Math.round(innerWidth));
+    canvas.height = Math.max(2, Math.round(innerHeight));
+    gl.viewport(0, 0, canvas.width, canvas.height);
 
-function draw() {
-  g.fillStyle = '#06080c';
-  g.fillRect(0, 0, canvas.width, canvas.height);
-  const size = cfg.cell, pad = size > 5 ? 1 : 0;
-  // Bucket by age so fillStyle only changes a handful of times per frame.
-  const buckets = [[], [], [], [], []];
-  for (let i = 0; i < cur.length; i++) {
-    if (!cur[i]) continue;
-    const a = age[i];
-    buckets[a < 2 ? 0 : a < 6 ? 1 : a < 20 ? 2 : a < 80 ? 3 : 4].push(i);
+    const cellPx = Math.max(4, Math.round(cfg.cell));
+    const nc = Math.max(16, Math.ceil(innerWidth / cellPx));
+    const nr = Math.max(12, Math.ceil(innerHeight / cellPx));
+    if (nc !== cols || nr !== rows) {
+      cols = nc; rows = nr;
+      const n = cols * rows;
+      state = new Uint8Array(n);
+      nextState = new Uint8Array(n);
+      age = new Float32Array(n);
+      trail = new Float32Array(n);
+      texBytes = new Uint8Array(n * 4);
+      seedRandom(0.24);
+    }
   }
-  const styles = [[60, 85, 78], [30, 80, 62], [0, 70, 46], [-20, 55, 32], [-40, 40, 20]];
-  buckets.forEach((cells, b) => {
-    const [shift, sat, light] = styles[b];
-    g.fillStyle = `hsl(${(cfg.hue + shift + 360) % 360} ${sat}% ${light}%)`;
-    for (const i of cells) g.fillRect((i % cols) * size, (i / cols | 0) * size, size - pad, size - pad);
+
+  function stepGeneration() {
+    let changed = 0, pop = 0;
+    for (let y = 0; y < rows; y++) {
+      const ym = ((y - 1 + rows) % rows) * cols;
+      const y0 = y * cols;
+      const yp = ((y + 1) % rows) * cols;
+      for (let x = 0; x < cols; x++) {
+        const xm = (x - 1 + cols) % cols;
+        const xp = (x + 1) % cols;
+        const n = state[ym + xm] + state[ym + x] + state[ym + xp]
+                + state[y0 + xm]                 + state[y0 + xp]
+                + state[yp + xm] + state[yp + x] + state[yp + xp];
+        const i = y0 + x;
+        const cur = state[i];
+        const nxt = (n === 3 || (cur && n === 2)) ? 1 : 0;
+        nextState[i] = nxt;
+        if (nxt !== cur) changed++;
+        if (nxt) {
+          pop++;
+          age[i] = cur ? Math.min(1, age[i] + 0.045) : 0;
+          trail[i] = 1.0;
+        } else {
+          age[i] = 0;
+        }
+      }
+    }
+    const tmp = state; state = nextState; nextState = tmp;
+
+    // Auto-reseed smoothly if colony stalls into low-activity still lifes
+    if (changed < Math.max(8, cols * rows * 0.002) || Math.abs(changed - lastChanged) < 3) {
+      staleCount++;
+    } else {
+      staleCount = Math.max(0, staleCount - 2);
+    }
+    lastChanged = changed;
+    if (staleCount > 45 || pop < cols * rows * 0.015) {
+      // Drop 3 fresh organic colonies instead of jarring full-screen wipe
+      for (let k = 0; k < 3; k++) {
+        sprinkle(Math.floor(Math.random() * cols), Math.floor(Math.random() * rows), 12, 0.36);
+      }
+      staleCount = 0;
+    }
+  }
+
+  resize();
+  addEventListener('resize', resize);
+
+  addEventListener('mousemove', e => {
+    const cx = Math.floor((e.clientX / innerWidth) * cols);
+    const cy = Math.floor((1 - e.clientY / innerHeight) * rows);
+    sprinkle(cx, cy, 2, 0.55);
+  });
+  addEventListener('mousedown', e => {
+    const cx = Math.floor((e.clientX / innerWidth) * cols);
+    const cy = Math.floor((1 - e.clientY / innerHeight) * rows);
+    sprinkle(cx, cy, 11, 0.44);
+  });
+
+  let acc = 0, clock = 0, lastTick = performance.now(), lastDraw = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) { lastTick = now; return; }
+    if (now - lastDraw < 15.5) return;
+    lastDraw = now;
+
+    const dt = Math.min(0.08, Math.max(0.001, (now - lastTick) / 1000));
+    lastTick = now;
+    clock += dt;
+
+    acc += dt * cfg.speed;
+    let steps = 0;
+    while (acc >= 1 && steps < 4) {
+      acc -= 1;
+      stepGeneration();
+      steps++;
+    }
+    if (acc > 2) acc = 0;
+
+    // Smooth continuous sub-frame phosphor trail decay -> silky 60fps glow even at 8 gen/sec!
+    const decay = Math.exp(-dt * Math.max(1.8, cfg.speed * 0.24));
+    const n = cols * rows;
+    for (let i = 0; i < n; i++) {
+      if (!state[i]) trail[i] *= decay;
+      const o = i * 4;
+      texBytes[o]     = state[i] ? 255 : 0;
+      texBytes[o + 1] = Math.round(age[i] * 255);
+      texBytes[o + 2] = Math.round(Math.min(1, trail[i]) * 255);
+      texBytes[o + 3] = 255;
+    }
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, texBytes);
+
+    gl.uniform1i(u.uGrid, 0);
+    gl.uniform2f(u.uGridSize, cols, rows);
+    gl.uniform2f(u.uRes, canvas.width, canvas.height);
+    gl.uniform1f(u.uHue, cfg.hue);
+    gl.uniform1f(u.uTime, clock);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  requestAnimationFrame(frame);
+
+  window.undertow?.on('prop', ({ name, value }) => {
+    if (!(name in cfg) || cfg[name] === value) return;
+    cfg[name] = value;
+    if (name === 'cell') resize();
   });
 }
-
-let acc = 0, last = performance.now();
-function frame(now) {
-  acc += Math.min(0.25, (now - last) / 1000) * cfg.speed;
-  last = now;
-  let steps = 0;
-  while (acc >= 1 && steps++ < 4) { step(); acc -= 1; }
-  if (acc > 1) acc = 0;
-  draw();
-  requestAnimationFrame(frame);
-}
-
-addEventListener('resize', reset);
-addEventListener('mousemove', e => sprinkle(e.clientX / cfg.cell | 0, e.clientY / cfg.cell | 0, 2, 0.5));
-addEventListener('mousedown', e => sprinkle(e.clientX / cfg.cell | 0, e.clientY / cfg.cell | 0, 10, 0.45));
-
-window.undertow?.on('prop', ({ name, value }) => {
-  if (!(name in cfg) || cfg[name] === value) return;
-  cfg[name] = value;
-  if (name === 'cell') reset();
-});
-
-reset();
-requestAnimationFrame(frame);
 </script>

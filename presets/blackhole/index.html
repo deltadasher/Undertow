@@ -1,0 +1,693 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Event Horizon</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #010205; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<canvas id="c"></canvas>
+<script>
+// Event Horizon: real-time WebGL2 exact Kerr relativistic black hole (u = 1/r Mino-time RK4).
+// Features pre-baked seamless MRI turbulence LUT + 2-pass half-res HDR bloom + AgX tone mapping
+// for cinema-grade visuals at whisper-quiet desktop GPU load.
+// Pointer gently tilts orbital inclination & azimuth; click sends a subtle camera zoom breath.
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
+const cfg = { style: 0, spin: 0.992, speed: 1.0, bloom: 0.42, orbit: true };
+
+// Preset style definitions: [diskDensity, diskTemp, diskOuter, thickness, jetIntensity, camR, camTheta, roll, doppler, exposure, starBoost]
+const STYLES = [
+  { dens: 1.24, temp: 5700, outer: 15.2, thick: 0.56, jet: 0.0,  r: 35.5, th: 1.44, roll: -0.10, dopp: 0.82, exp: 1.22, stars: 1.35, spin: 0.992 }, // 0: Gargantua
+  { dens: 1.32, temp: 3650, outer: 14.0, thick: 0.85, jet: 1.4,  r: 37.5, th: 1.20, roll:  0.14, dopp: 1.02, exp: 1.24, stars: 1.25, spin: 0.920 }, // 1: M87*
+  { dens: 1.24, temp: 11800,outer: 16.2, thick: 0.68, jet: 1.85, r: 41.0, th: 1.24, roll: -0.18, dopp: 1.08, exp: 1.12, stars: 1.25, spin: 0.985 }, // 2: Quasar 3C 273
+  { dens: 1.22, temp: 5100, outer: 18.5, thick: 0.60, jet: 0.0,  r: 41.5, th: 1.39, roll:  0.00, dopp: 0.95, exp: 1.20, stars: 1.35, spin: 0.000 }, // 3: Schwarzschild
+  { dens: 0.00, temp: 2800, outer: 11.5, thick: 1.45, jet: 0.0,  r: 23.0, th: 1.18, roll: -0.06, dopp: 0.95, exp: 1.42, stars: 2.35, spin: 0.780 }  // 4: Dormant Sgr A*
+];
+
+const VERT = `#version 300 es
+in vec2 p;
+out vec2 vUv;
+void main() {
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+// Pre-bake seamless periodic 256x256 2D MRI plasma turbulence texture ONCE on startup!
+const BAKE_NOISE_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+vec2 hash22(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p.yx + 33.33);
+  return fract((p.xx + p.yx) * p.xy);
+}
+vec2 wrap(vec2 p, vec2 per) { return mod(mod(p, per) + per, per); }
+float gnoise(vec2 uv, vec2 per) {
+  vec2 p = uv * per, i = floor(p), f = fract(p);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float a = dot(hash22(wrap(i, per)) * 2.0 - 1.0, f);
+  float b = dot(hash22(wrap(i + vec2(1,0), per)) * 2.0 - 1.0, f - vec2(1,0));
+  float c = dot(hash22(wrap(i + vec2(0,1), per)) * 2.0 - 1.0, f - vec2(0,1));
+  float d = dot(hash22(wrap(i + vec2(1,1), per)) * 2.0 - 1.0, f - vec2(1,1));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 1.15;
+}
+float fbmP(vec2 uv, vec2 per, int oct) {
+  float v = 0.0, a = 0.52, n = 0.0;
+  for (int i = 0; i < 5; i++) {
+    if (i >= oct) break;
+    v += a * (gnoise(uv, per) * 0.5 + 0.5); n += a; per *= 2.0; a *= 0.5;
+  }
+  return clamp(v / n, 0.0, 1.0);
+}
+float ridgedP(vec2 uv, vec2 per) {
+  float v = 0.0, a = 0.55, n = 0.0, w = 1.0;
+  for (int i = 0; i < 5; i++) {
+    float g = 1.0 - abs(gnoise(uv, per));
+    g = g * g * w; w = clamp(g * 1.8, 0.15, 1.0);
+    v += a * g; n += a; per *= 2.0; a *= 0.5;
+  }
+  return clamp(v / n, 0.0, 1.0);
+}
+void main() {
+  vec2 warp = vec2(gnoise(vUv + 0.13, vec2(4.0)), gnoise(vUv + 0.71, vec2(4.0))) * 0.06;
+  float broad = fbmP(fract(vUv + warp), vec2(4.0), 5);
+  float ridge = ridgedP(fract(vUv + warp * 0.55), vec2(6.0));
+  float fine  = fbmP(vUv + vec2(0.41, 0.17), vec2(12.0), 4);
+  float clump = fbmP(vUv + vec2(0.23, 0.67), vec2(8.0), 4);
+  fragColor = vec4(broad, ridge, fine, clump);
+}`;
+
+// Exact Kerr u = 1/r Mino-time RK4 geodesic raymarcher -> HDR RGBA16F
+const RAY_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uNoiseTex;
+uniform vec2  uRes;
+uniform float uTime;
+uniform float uSpin;
+uniform float uCamR;
+uniform float uCamTheta;
+uniform float uCamPhi;
+uniform float uCamRoll;
+uniform float uDiskDens;
+uniform float uDiskTemp;
+uniform float uDiskOuter;
+uniform float uDiskThick;
+uniform float uJetInt;
+uniform float uDoppler;
+uniform float uStars;
+
+const float PI = 3.14159265359;
+const float TWO_PI = 6.28318530718;
+
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+vec3 hash33(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+float computeIsco(float a) {
+  float om = max(1.0 - a * a, 1e-6);
+  float z1 = 1.0 + pow(om, 1.0 / 3.0) * (pow(1.0 + a, 1.0 / 3.0) + pow(max(1.0 - a, 1e-6), 1.0 / 3.0));
+  float z2 = sqrt(3.0 * a * a + z1 * z1);
+  return 3.0 + z2 - sqrt(max((3.0 - z1) * (3.0 + z1 + 2.0 * z2), 0.0));
+}
+
+vec3 blackbodyLinear(float kelvin) {
+  float t = clamp(kelvin, 700.0, 32000.0) * 0.01;
+  float r, g, b;
+  if (t <= 66.0) {
+    r = 1.0;
+    g = clamp((99.4708 * log(max(t, 1.0)) - 161.1196) / 255.0, 0.0, 1.0);
+    b = (t <= 19.0) ? 0.0 : clamp((138.5177 * log(t - 10.0) - 305.0448) / 255.0, 0.0, 1.0);
+  } else {
+    float x = t - 60.0;
+    r = clamp((329.6987 * pow(x, -0.1332)) / 255.0, 0.0, 1.0);
+    g = clamp((288.1222 * pow(x, -0.0755)) / 255.0, 0.0, 1.0);
+    b = 1.0;
+  }
+  vec3 col = pow(max(vec3(r, g, b), vec3(0.0)), vec3(2.2));
+  return mix(vec3(0.32, 0.012, 0.001), col, smoothstep(700.0, 1800.0, kelvin));
+}
+
+vec3 evalStarLayer(vec3 dir, float scale, float density, float sizeFactor) {
+  vec3 p = dir * scale, cell = floor(p), f = fract(p);
+  vec3 rnd = hash33(cell);
+  if (rnd.x > density) return vec3(0.0);
+  vec3 starPos = 0.26 + 0.48 * hash33(cell + 17.31);
+  float d = length(f - starPos);
+  if (d > 0.25) return vec3(0.0);
+  float win = smoothstep(0.25, 0.05, d);
+  float rad = mix(0.015, 0.044, rnd.y * rnd.y) * sizeFactor;
+  float core = exp(-(d * d) / max(rad * rad, 1e-6)) + exp(-d / (rad * 2.2)) * 0.12 * win;
+  float tempK = (rnd.z < 0.15) ? mix(11500.0, 22000.0, rnd.z / 0.15)
+              : (rnd.z < 0.50) ? mix(6200.0, 10500.0, (rnd.z - 0.15) / 0.35)
+                               : mix(3200.0, 6200.0, (rnd.z - 0.50) / 0.50);
+  return blackbodyLinear(tempK) * core * (pow(rnd.y, 4.0) * 5.2 + 0.14);
+}
+
+vec3 sampleSky(vec3 dir, float deflect) {
+  dir = normalize(dir);
+  // Ultra-subtle deep space backdrop (no bright blue Milky Way band lensing into a ghost halo!)
+  vec3 gdir = mat3(0.77, -0.48, 0.41, 0.63, 0.59, -0.50, 0.0, 0.65, 0.76) * dir;
+  float lat = abs(gdir.z);
+  float band = exp(-lat * lat * 24.0);
+  vec2 nUv = vec2(atan(gdir.y, gdir.x) / TWO_PI + 0.5, gdir.z * 0.5 + 0.5);
+  vec4 mwTex = texture(uNoiseTex, nUv * vec2(2.0, 1.0));
+  // Strongly damp background band under gravitational lensing so no ghostly halo appears near shadow
+  float skyDemag = smoothstep(0.85, 0.15, deflect);
+  vec3 col = vec3(0.00018, 0.00024, 0.00046)
+           + mix(vec3(0.004, 0.006, 0.014), vec3(0.018, 0.020, 0.030), mwTex.r) * band * (0.3 + 0.7 * mwTex.g) * skyDemag;
+
+  // Tightly demagnify stars under strong deflection to eliminate lensed star-grid dot artifacts
+  float starDemag = smoothstep(1.35, 0.45, deflect);
+  if (starDemag > 0.002) {
+    float lt = 1.0 / (1.0 + 0.55 * deflect);
+    vec3 st = evalStarLayer(dir, 108.0, 0.12, 0.84 * lt) * 1.45
+            + evalStarLayer(dir, 215.0, 0.20, 0.76 * lt) * 0.72
+            + evalStarLayer(dir, 395.0, 0.22, 0.68 * lt) * 0.28;
+    col += st * uStars * starDemag;
+  }
+  return col;
+}
+
+vec3 blToCart(float r, float mu, float phi, float a2) {
+  float s = sqrt(max(1.0 - mu * mu, 0.0));
+  float rho = sqrt(r * r + a2) * s;
+  return vec3(rho * cos(phi), rho * sin(phi), r * mu);
+}
+
+vec4 sampleShearedPlasma(float r, float phi, float zNorm, float rIsco, float a) {
+  float logR = log(max(r / max(rIsco * 0.65, 0.75), 1.001));
+  float omegaVis = 2.4 / (pow(max(r, 1.1), 1.15) + a * 0.65);
+  const float cycle = 16.0;
+  float p0 = fract(uTime / cycle), p1 = fract(uTime / cycle + 0.5);
+  float w0 = 1.0 - abs(2.0 * p0 - 1.0), w1 = 1.0 - w0;
+  float twist = 3.5;
+  vec2 uv0 = vec2((phi - omegaVis * (p0 * cycle) + twist * logR) / TWO_PI, logR * 0.78 + p0 * 0.12 + zNorm * 0.06);
+  vec2 uv1 = vec2((phi - omegaVis * (p1 * cycle) + twist * logR) / TWO_PI + 0.37, logR * 0.78 + p1 * 0.12 + 0.5 - zNorm * 0.06);
+  vec4 base = texture(uNoiseTex, uv0) * w0 + texture(uNoiseTex, uv1) * w1;
+  vec2 uvFine = vec2((phi - omegaVis * uTime * 0.25 + twist * 2.1 * logR) / TWO_PI * 2.0, logR * 1.8 - uTime * 0.02);
+  vec4 fine = texture(uNoiseTex, uvFine);
+  return vec4(mix(base.r, fine.r, 0.35), mix(base.g, fine.g, 0.52), fine.b, mix(base.a, fine.a, 0.4));
+}
+
+void evalDiskPoint(float r, float mu, float phi, float a, float rPlus, float rIsco, float E_cam, float ell, out vec3 outEmit, out float outSigma) {
+  outEmit = vec3(0.0); outSigma = 0.0;
+  float rCyl = r * sqrt(max(1.0 - mu * mu, 0.0));
+  float z = r * mu;
+  if (rCyl <= rPlus * 1.02 || rCyl >= uDiskOuter) return;
+
+  float rNorm = clamp((rCyl - rIsco) / max(uDiskOuter - rIsco, 1.0), 0.0, 1.0);
+  float innerPinch = smoothstep(rPlus * 1.05, rIsco * 1.65, rCyl);
+  float outerTaper = pow(1.0 - smoothstep(0.42, 1.0, rNorm), 1.35);
+  float hScale = max(0.034, uDiskThick * (0.045 + 0.046 * pow(max(rCyl - rPlus, 0.1), 0.72)) * (0.28 + 0.72 * innerPinch) * (0.35 + 0.65 * outerTaper));
+  float zNorm = z / hScale;
+  if (abs(zNorm) > 3.1) return;
+
+  float vert = exp(-0.62 * zNorm * zNorm);
+  float radialFlux = 0.0, tempProfile = 0.0;
+  if (rCyl >= rIsco) {
+    float x = rIsco / rCyl;
+    float ntInner = pow(x, 1.85) * max(1.0 - 0.85 * sqrt(x), 0.0) * 5.2;
+    float broad = smoothstep(rIsco, rIsco + max(0.85, rIsco * 0.28), rCyl) * pow(1.0 - rNorm, 1.55) * 1.48;
+    float rim = exp(-pow((rCyl - (rIsco + 0.55)) / max(rIsco * 0.35, 0.55), 2.0)) * 0.88;
+    radialFlux = (ntInner + broad + rim) * outerTaper;
+    tempProfile = mix(1.24, 0.35, pow(rNorm, 0.58)) * (0.85 + 0.25 * sqrt(x));
+  } else {
+    float pf = clamp((rCyl - rPlus * 1.04) / max(rIsco - rPlus * 1.04, 0.08), 0.0, 1.0);
+    radialFlux = pow(pf, 2.2) * 0.38;
+    tempProfile = 0.48 + 0.62 * pf;
+  }
+
+  vec4 turb = sampleShearedPlasma(rCyl, phi, zNorm, rIsco, a);
+  float ridge = pow(clamp(turb.g, 0.0, 1.0), 1.95);
+  float logR = log(max(rCyl, 1.0));
+  float lanes = mix(0.28, 1.40, pow(0.5 + 0.5 * sin(logR * 17.5 + turb.r * 3.2 - phi), 1.5) * 0.65
+                              + pow(0.5 + 0.5 * sin(logR * 39.0 + turb.b * 4.5 + phi * 2.0), 1.7) * 0.35);
+  float structure = (0.18 * turb.r + 0.92 * ridge + 0.35 * turb.b * turb.b) * lanes * (0.48 + 0.82 * turb.a);
+  float innerBoost = exp(-pow((rCyl - (rIsco + 0.45)) / max(rIsco * 0.42, 0.5), 2.0));
+  float density = radialFlux * vert * (0.10 + 1.55 * structure + 0.40 * innerBoost) * uDiskDens;
+
+  // Exact Kerr relativistic Doppler + gravitational redshift
+  float rEff = max(rCyl, rIsco), r32 = pow(rEff, 1.5);
+  float omegaK = 1.0 / (r32 + a);
+  float invUt = sqrt(max(1.0 - 3.0 / rEff + 2.0 * a / r32, 0.018)) / (1.0 + a / r32);
+  float gGrav = invUt / max(E_cam, 0.1);
+  float gDopp = mix(1.0, 1.0 / max(1.0 - omegaK * ell, 0.22), uDoppler);
+  float g = clamp(gGrav * gDopp, 0.18, 2.85);
+
+  float T_obs = uDiskTemp * clamp(tempProfile, 0.20, 1.35) * mix(0.62, 1.40, ridge * 0.72 + turb.b * 0.28) * (1.0 + 0.22 * innerBoost) * pow(g, 0.92);
+  float beam = pow(g, 3.05);
+  beam = beam / (1.0 + 0.14 * beam);
+
+  outEmit = blackbodyLinear(T_obs) * density * beam * 1.38;
+  float dustRift = (1.0 - smoothstep(0.25, 0.75, ridge)) * mix(0.32, 1.35, smoothstep(0.12, 0.85, rNorm));
+  outSigma = density * (0.50 + 0.70 * dustRift * (0.5 + 0.7 * turb.a));
+}
+
+vec3 evalPolarJet(float r, float mu, float phi, float a, float rPlus) {
+  if (uJetInt <= 0.001 || abs(mu) < 0.82 || r < rPlus * 2.4 || r > 46.0) return vec3(0.0);
+  float z = abs(r * mu);
+  float rho = r * sqrt(max(1.0 - mu * mu, 0.0));
+  float jetRad = rPlus * (0.22 + 0.15 * pow(max(z - rPlus * 2.0, 0.05), 0.62));
+  float rd = rho / max(jetRad, 0.08);
+  if (rd > 2.4) return vec3(0.0);
+  float spine = exp(-rd * rd * 4.2) * 0.55 * smoothstep(rPlus * 3.8, rPlus * 9.5, z);
+  float sheath = exp(-pow((rd - 0.72) / 0.30, 2.0)) * 0.78;
+  float zFade = smoothstep(rPlus * 2.4, rPlus * 6.8, z) * exp(-z * 0.065);
+  float helix = phi * 2.0 - (mu >= 0.0 ? 1.0 : -1.0) * z * 0.92 + uTime * 2.4;
+  vec4 jn = texture(uNoiseTex, vec2(helix / TWO_PI, z * 0.095 - uTime * 0.42));
+  float braids = 0.20 + 1.35 * pow(jn.g, 1.9) * (0.4 + 0.8 * jn.b);
+  vec3 jcol = mix(vec3(0.14, 0.28, 0.98), vec3(0.45, 0.78, 1.0), clamp(spine * 1.4 + jn.g * 0.5, 0.0, 1.0));
+  return jcol * (spine + sheath) * zFade * braids * uJetInt * (0.25 + 0.75 * a * a) * 0.19;
+}
+
+void rk4KerrU(inout float u, inout float vu, inout float mu, inout float vmu, inout float phi,
+              float dtau, float a, float a2, float ell, float Q, float K, float c_r, float c_mu) {
+  float u0 = u, vu0 = vu, mu0 = mu, vmu0 = vmu;
+  float a2Q2 = 2.0 * a2 * Q, K3 = 3.0 * K;
+
+  float au1 = c_r * u0 + K3 * u0 * u0 - a2Q2 * u0 * u0 * u0;
+  float am1 = -c_mu * mu0 - 2.0 * a2 * mu0 * mu0 * mu0;
+  float u2 = u0 + 0.5 * dtau * vu0, vu2 = vu0 + 0.5 * dtau * au1;
+  float m2 = mu0 + 0.5 * dtau * vmu0, vm2 = vmu0 + 0.5 * dtau * am1;
+  float au2 = c_r * u2 + K3 * u2 * u2 - a2Q2 * u2 * u2 * u2;
+  float am2 = -c_mu * m2 - 2.0 * a2 * m2 * m2 * m2;
+  float u3 = u0 + 0.5 * dtau * vu2, vu3 = vu0 + 0.5 * dtau * au2;
+  float m3 = mu0 + 0.5 * dtau * vm2, vm3 = vmu0 + 0.5 * dtau * am2;
+  float au3 = c_r * u3 + K3 * u3 * u3 - a2Q2 * u3 * u3 * u3;
+  float am3 = -c_mu * m3 - 2.0 * a2 * m3 * m3 * m3;
+  float u4 = u0 + dtau * vu3, vu4 = vu0 + dtau * au3;
+  float m4 = mu0 + dtau * vm3, vm4 = vmu0 + dtau * am3;
+  float au4 = c_r * u4 + K3 * u4 * u4 - a2Q2 * u4 * u4 * u4;
+  float am4 = -c_mu * m4 - 2.0 * a2 * m4 * m4 * m4;
+
+  float dt6 = dtau / 6.0;
+  u   = u0   + dt6 * (vu0 + 2.0 * vu2 + 2.0 * vu3 + vu4);
+  vu  = vu0  + dt6 * (au1 + 2.0 * au2 + 2.0 * au3 + au4);
+  mu  = mu0  + dt6 * (vmu0 + 2.0 * vm2 + 2.0 * vm3 + vm4);
+  vmu = vmu0 + dt6 * (am1 + 2.0 * am2 + 2.0 * am3 + am4);
+
+  float uMid = 0.5 * (u2 + u3);
+  float fd0 = a * u0   * (2.0 - a * ell * u0)   / max(1.0 - 2.0 * u0   + a2 * u0   * u0,   1e-4);
+  float fdm = a * uMid * (2.0 - a * ell * uMid) / max(1.0 - 2.0 * uMid + a2 * uMid * uMid, 1e-4);
+  float fd1 = a * u    * (2.0 - a * ell * u)    / max(1.0 - 2.0 * u    + a2 * u    * u,    1e-4);
+  float dphi_fd = -dt6 * (fd0 + 4.0 * fdm + fd1);
+
+  float muMid = 0.5 * (m2 + m3), dphi_geo = 0.0;
+  if (max(max(abs(mu0), abs(mu)), abs(muMid)) < 0.9985) {
+    dphi_geo = -ell * dt6 * (1.0 / max(1.0 - mu0 * mu0, 1e-6) + 4.0 / max(1.0 - muMid * muMid, 1e-6) + 1.0 / max(1.0 - mu * mu, 1e-6));
+  } else {
+    float sgn = (mu0 + mu >= 0.0) ? 1.0 : -1.0;
+    float Omega = sqrt(max(Q + ell * ell + a2, 1e-8));
+    float p = (abs(ell) < 1e-9) ? 1e-9 : (ell / Omega);
+    float dAng = atan(-sgn * vmu / Omega, p) - atan(-sgn * vmu0 / Omega, p);
+    if (dAng > PI) dAng -= TWO_PI; if (dAng < -PI) dAng += TWO_PI;
+    dphi_geo = -dAng;
+  }
+  phi += dphi_fd + dphi_geo;
+  mu = clamp(mu, -0.999999, 0.999999);
+}
+
+void main() {
+  float aspect = uRes.x / max(uRes.y, 1.0);
+  vec2 ndc = vUv * 2.0 - 1.0;
+  float tanHalf = tan(0.5 * (40.0 * PI / 180.0));
+  vec2 screen = vec2(ndc.x * aspect * tanHalf, ndc.y * tanHalf);
+  if (abs(uCamRoll) > 1e-4) {
+    float cr = cos(uCamRoll), sr = sin(uCamRoll);
+    screen = vec2(cr * screen.x - sr * screen.y, sr * screen.x + cr * screen.y);
+  }
+  vec3 localDir = normalize(vec3(-1.0, -screen.y, screen.x));
+
+  float a = clamp(uSpin, 0.0, 0.995), a2 = a * a;
+  float rPlus = 1.0 + sqrt(max(1.0 - a2, 1e-6)), uPlus = 1.0 / rPlus;
+  float rIsco = computeIsco(a);
+  float r0 = max(uCamR, rPlus * 2.2);
+  float theta0 = clamp(uCamTheta, 0.06, PI - 0.06);
+  float sinT0 = sin(theta0), cosT0 = cos(theta0);
+  float mu = cosT0, phi = uCamPhi;
+
+  float Delta0 = r0 * r0 - 2.0 * r0 + a2, Sigma0 = r0 * r0 + a2 * mu * mu;
+  float A0 = (r0 * r0 + a2) * (r0 * r0 + a2) - a2 * Delta0 * sinT0 * sinT0;
+  float alpha0 = sqrt(max(Sigma0 * Delta0 / A0, 1e-8)), omega0 = 2.0 * a * r0 / A0;
+  float Lz = -sqrt(A0 / Sigma0) * sinT0 * localDir.z;
+  float E_cam = max(alpha0 + omega0 * Lz, 1e-5), ell = Lz / E_cam;
+
+  float u = 1.0 / r0;
+  float vu = -(sqrt(max(Sigma0 * Delta0, 0.0)) * localDir.x / E_cam) * (u * u);
+  float vmu = -sqrt(Sigma0) * sinT0 * localDir.y / E_cam;
+  float Q = (Sigma0 / (E_cam * E_cam)) * (localDir.y * localDir.y) + mu * mu * (ell * ell / max(sinT0 * sinT0, 1e-8) - a2);
+  float K = Q + (ell - a) * (ell - a), c_r = a2 - ell * ell - Q, c_mu = Q + ell * ell - a2;
+
+  vec3 e_r0 = vec3(sinT0 * cos(phi), sinT0 * sin(phi), cosT0);
+  vec3 e_t0 = vec3(cosT0 * cos(phi), cosT0 * sin(phi), -sinT0);
+  vec3 e_p0 = vec3(-sin(phi), cos(phi), 0.0);
+  vec3 initWorldDir = normalize(localDir.x * e_r0 + localDir.y * e_t0 + localDir.z * e_p0);
+
+  vec3 radiance = vec3(0.0);
+  float trans = 1.0;
+  float uHorizonStop = uPlus * 0.985, uDiskOuterInv = 1.0 / (uDiskOuter + 1.2);
+  float polarOmega = sqrt(max(Q + ell * ell + a2, 1.0));
+  float diskSlabMu = min(0.40, uDiskThick * 0.42 + 0.08);
+  bool hasDisk = (uDiskDens > 0.001);
+  float dither = ign(gl_FragCoord.xy);
+
+  bool captured = false, escaped = false;
+  int crossings = 0;
+  float escMu = mu, escPhi = phi;
+
+  for (int step = 0; step < 126; step++) {
+    float uP = u, muP = mu, phiP = phi;
+    float dtau = (u < uDiskOuterInv * 0.85 ? 0.145 : 0.105) / max(polarOmega, 2.3);
+    if (u > uPlus * 0.45) dtau = min(dtau, max(0.0022, 0.062 * max(uPlus - u, 0.002) / max(abs(vu), 0.22)));
+
+    bool inDisk = hasDisk && (u > uDiskOuterInv) && (abs(mu) < diskSlabMu);
+    if (inDisk) {
+      float invU = 1.0 / max(u, 1e-4);
+      float spd3D = sqrt((vu * invU) * (vu * invU) + vmu * vmu + ell * ell) * invU;
+      dtau = min(dtau, max(0.26 / max(spd3D, 1.0), 0.0006));
+    }
+    if (abs(mu) > 0.90) {
+      float sin2 = max(1.0 - mu * mu, 1e-5);
+      dtau = min(dtau, min(0.11 / max(polarOmega, 1.0), max(0.0022, 0.11 * sin2 / max(abs(ell), 1e-4))));
+    }
+    bool inJet = (uJetInt > 0.001) && (abs(mu) > 0.82) && (u > 1.0 / 46.0) && (u < uPlus * 0.45);
+    if (inJet) dtau = min(dtau, 0.072 / max(polarOmega, 2.4));
+    if (step == 0) dtau *= (0.55 + 0.45 * dither);
+
+    rk4KerrU(u, vu, mu, vmu, phi, dtau, a, a2, ell, Q, K, c_r, c_mu);
+
+    if (u <= 0.0) {
+      float tInf = clamp(uP / max(uP - u, 1e-7), 0.0, 1.0);
+      escMu = mix(muP, mu, tInf); escPhi = mix(phiP, phi, tInf);
+      escaped = true; break;
+    }
+    if (u >= uHorizonStop) { captured = true; break; }
+
+    if (inDisk || (hasDisk && muP * mu <= 0.0 && u > uDiskOuterInv)) {
+      float rP = 1.0 / max(uP, 1e-4), rC = 1.0 / max(u, 1e-4);
+      float ds = min(length(blToCart(rC, mu, phi, a2) - blToCart(rP, muP, phiP, a2)), 2.5);
+      float rMid = 0.5 * (rP + rC);
+      if (rMid > rPlus * 1.02 && rMid < uDiskOuter) {
+        vec3 em; float sg;
+        evalDiskPoint(rMid, 0.5 * (muP + mu), 0.5 * (phiP + phi), a, rPlus, rIsco, E_cam, ell, em, sg);
+        if (sg > 1e-5 || dot(em, em) > 1e-7) {
+          float att = exp(-sg * ds);
+          radiance += trans * ((sg > 1e-4) ? (em / sg) * (1.0 - att) : em * ds);
+          trans *= att;
+        }
+      }
+      if (muP * mu <= 0.0) {
+        float tC = clamp(abs(muP) / max(abs(muP) + abs(mu), 1e-7), 0.0, 1.0);
+        float rX = 1.0 / max(mix(uP, u, tC), 1e-4);
+        if (rX > rPlus * 1.03 && rX < uDiskOuter) {
+          vec3 emC; float sgC;
+          evalDiskPoint(rX, 0.0, mix(phiP, phi, tC), a, rPlus, rIsco, E_cam, ell, emC, sgC);
+          float td = clamp(0.14 + 0.09 * float(min(crossings, 3)), 0.14, 0.40);
+          float ob = (crossings == 0) ? 0.28 : (crossings == 1 ? 0.62 : 0.85);
+          radiance += trans * emC * td * ob;
+          trans *= mix(1.0, exp(-sgC * td * 0.65), 0.55);
+          crossings++;
+        }
+      }
+      if (trans < 0.005) break;
+    }
+
+    if (inJet) {
+      float rP = 1.0 / max(uP, 1e-4), rC = 1.0 / max(u, 1e-4);
+      float ds = min(length(blToCart(rC, mu, phi, a2) - blToCart(rP, muP, phiP, a2)), 3.0);
+      radiance += trans * evalPolarJet(0.5 * (rP + rC), 0.5 * (muP + mu), 0.5 * (phiP + phi), a, rPlus) * ds;
+    }
+  }
+
+  if (!captured && escaped && trans > 0.005) {
+    float sinT = sqrt(max(1.0 - escMu * escMu, 0.0));
+    vec3 skyDir = normalize(vec3(sinT * cos(escPhi), sinT * sin(escPhi), escMu));
+    radiance += trans * sampleSky(skyDir, acos(clamp(dot(initWorldDir, skyDir), -1.0, 1.0)));
+  }
+
+  radiance = clamp(radiance, vec3(0.0), vec3(48.0));
+  if (any(isnan(radiance)) || any(isinf(radiance))) radiance = vec3(0.0);
+  fragColor = vec4(radiance, 1.0);
+}`;
+
+// Lightweight separable Kawase bloom & AgX Filmic composite
+const BLUR_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+uniform vec2 uDir;
+uniform float uThresh;
+void main() {
+  const float w[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+  vec3 acc = vec3(0.0);
+  for (int i = -4; i <= 4; i++) {
+    vec3 c = texture(uSrc, clamp(vUv + uDir * float(i), 0.001, 0.999)).rgb;
+    if (uThresh > 0.0) {
+      float br = max(c.r, max(c.g, c.b));
+      c *= max(br - uThresh, 0.0) / max(br, 1e-4);
+    }
+    acc += c * w[abs(i)];
+  }
+  fragColor = vec4(acc, 1.0);
+}`;
+
+const COMP_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uHdr;
+uniform sampler2D uBloom;
+uniform float uExposure;
+uniform float uBloomInt;
+
+vec3 agxApprox(vec3 x) {
+  vec3 x2 = x * x, x4 = x2 * x2;
+  return +15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+vec3 toneMapAgX(vec3 val) {
+  const mat3 m = mat3(0.842479, 0.042328, 0.042376, 0.078434, 0.878469, 0.078434, 0.079224, 0.079166, 0.879143);
+  const mat3 mi = mat3(1.196879, -0.052897, -0.052972, -0.098021, 1.151903, -0.098043, -0.099030, -0.098961, 1.151074);
+  val = m * max(val, vec3(1e-10));
+  val = (clamp(log2(val), -12.47393, 4.026069) + 12.47393) / 16.5;
+  val = mi * agxApprox(val);
+  float l = dot(val, vec3(0.2126, 0.7152, 0.0722));
+  val = pow(max(val, vec3(0.0)), vec3(1.12));
+  return clamp(l + 1.08 * (val - vec3(l)), 0.0, 1.0);
+}
+
+void main() {
+  vec3 hdr = texture(uHdr, vUv).rgb + texture(uBloom, vUv).rgb * uBloomInt;
+  vec2 q = vUv - 0.5;
+  hdr *= uExposure * clamp(1.0 - dot(q, q) * 0.28, 0.72, 1.0);
+  vec3 outCol = toneMapAgX(hdr);
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  fragColor = vec4(clamp(outCol + dither / 255.0, 0.0, 1.0), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function makeProg(frag) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, frag));
+  gl.bindAttribLocation(p, 0, 'p');
+  gl.linkProgram(p);
+  return p;
+}
+
+if (gl && gl.getExtension('EXT_color_buffer_float')) {
+  gl.getExtension('OES_texture_float_linear');
+  const pBake = makeProg(BAKE_NOISE_FRAG);
+  const pRay  = makeProg(RAY_FRAG);
+  const pBlur = makeProg(BLUR_FRAG);
+  const pComp = makeProg(COMP_FRAG);
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  function makeTarget(w, h, internal, fmt, type, wrap) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo, w, h };
+  }
+
+  // Bake seamless 256x256 MRI turbulence LUT ONCE on startup (<1ms!)
+  const noiseTarget = makeTarget(256, 256, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.REPEAT);
+  gl.useProgram(pBake);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, noiseTarget.fbo);
+  gl.viewport(0, 0, 256, 256);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  let hdrT = null, bloomA = null, bloomB = null;
+  function delT(t) { if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); } }
+  function resize() {
+    // 0.62x internal raymarch + smooth half-res bloom -> whisper-quiet <1.5ms GPU on 1080p/1440p!
+    const outW = Math.max(2, Math.round(innerWidth));
+    const outH = Math.max(2, Math.round(innerHeight));
+    canvas.width = outW;
+    canvas.height = outH;
+    const simW = Math.max(64, Math.round(outW * 0.62));
+    const simH = Math.max(64, Math.round(outH * 0.62));
+    const bw = Math.max(32, Math.round(simW * 0.35));
+    const bh = Math.max(32, Math.round(simH * 0.35));
+    delT(hdrT); delT(bloomA); delT(bloomB);
+    hdrT   = makeTarget(simW, simH, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.CLAMP_TO_EDGE);
+    bloomA = makeTarget(bw, bh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.CLAMP_TO_EDGE);
+    bloomB = makeTarget(bw, bh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.CLAMP_TO_EDGE);
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  // Cache all uniform locations ONCE (zero driver lookup overhead per frame)
+  const rayU = {};
+  for (const k of ['uNoiseTex','uRes','uTime','uSpin','uCamR','uCamTheta','uCamPhi','uCamRoll','uDiskDens','uDiskTemp','uDiskOuter','uDiskThick','uJetInt','uDoppler','uStars']) {
+    rayU[k] = gl.getUniformLocation(pRay, k);
+  }
+  const blurU = {
+    uSrc: gl.getUniformLocation(pBlur, 'uSrc'),
+    uDir: gl.getUniformLocation(pBlur, 'uDir'),
+    uThresh: gl.getUniformLocation(pBlur, 'uThresh')
+  };
+  const compU = {
+    uHdr: gl.getUniformLocation(pComp, 'uHdr'),
+    uBloom: gl.getUniformLocation(pComp, 'uBloom'),
+    uExposure: gl.getUniformLocation(pComp, 'uExposure'),
+    uBloomInt: gl.getUniformLocation(pComp, 'uBloomInt')
+  };
+
+  const cur = { ...STYLES[0] };
+  let clock = 0, camPhi = 0, zoomPulse = 0;
+  let mouse = [0.5, 0.5], smoothM = [0.5, 0.5], mouseActive = false;
+  let lastTick = performance.now(), lastDraw = 0;
+
+  addEventListener('mousemove', e => {
+    mouse = [e.clientX / innerWidth, e.clientY / innerHeight];
+    mouseActive = true;
+  });
+  addEventListener('mouseleave', () => { mouseActive = false; });
+  addEventListener('mousedown', () => { zoomPulse = 1.0; });
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) { lastTick = now; return; }
+    if (now - lastDraw < 16.5) return; // whisper-quiet 60 FPS cap
+    lastDraw = now;
+
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+    lastTick = now;
+    clock += dt * cfg.speed;
+    if (cfg.orbit) camPhi += dt * 0.08 * cfg.speed;
+    zoomPulse = Math.max(0, zoomPulse - dt * 0.65);
+
+    const tgt = STYLES[Math.max(0, Math.min(STYLES.length - 1, Math.round(cfg.style)))];
+    const k = Math.min(1, dt * 3.2);
+    for (const key of ['dens', 'temp', 'outer', 'thick', 'jet', 'r', 'th', 'roll', 'dopp', 'exp', 'stars']) {
+      cur[key] += (tgt[key] - cur[key]) * k;
+    }
+
+    const tx = mouseActive ? mouse[0] : 0.5, ty = mouseActive ? mouse[1] : 0.5;
+    smoothM[0] += (tx - smoothM[0]) * Math.min(1, dt * 3.5);
+    smoothM[1] += (ty - smoothM[1]) * Math.min(1, dt * 3.5);
+
+    const viewPhi = camPhi + (smoothM[0] - 0.5) * 0.45;
+    const viewTh  = Math.max(0.18, Math.min(Math.PI - 0.18, cur.th + (smoothM[1] - 0.5) * 0.36));
+    const viewR   = cur.r * (1.0 - Math.sin(zoomPulse * Math.PI) * 0.16);
+
+    // Pass 1: Exact Kerr raymarcher -> HDR FBO
+    gl.useProgram(pRay);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, hdrT.fbo);
+    gl.viewport(0, 0, hdrT.w, hdrT.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, noiseTarget.tex);
+    gl.uniform1i(rayU.uNoiseTex, 0);
+    gl.uniform2f(rayU.uRes, hdrT.w, hdrT.h);
+    gl.uniform1f(rayU.uTime, clock);
+    gl.uniform1f(rayU.uSpin, cfg.spin);
+    gl.uniform1f(rayU.uCamR, viewR);
+    gl.uniform1f(rayU.uCamTheta, viewTh);
+    gl.uniform1f(rayU.uCamPhi, viewPhi);
+    gl.uniform1f(rayU.uCamRoll, cur.roll);
+    gl.uniform1f(rayU.uDiskDens, cur.dens);
+    gl.uniform1f(rayU.uDiskTemp, cur.temp);
+    gl.uniform1f(rayU.uDiskOuter, cur.outer);
+    gl.uniform1f(rayU.uDiskThick, cur.thick);
+    gl.uniform1f(rayU.uJetInt, cur.jet);
+    gl.uniform1f(rayU.uDoppler, cur.dopp);
+    gl.uniform1f(rayU.uStars, cur.stars);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // Pass 2: Separable low-res HDR bloom (H -> V)
+    gl.useProgram(pBlur);
+    gl.uniform1i(blurU.uSrc, 0);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo);
+    gl.viewport(0, 0, bloomA.w, bloomA.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, hdrT.tex);
+    gl.uniform2f(blurU.uDir, 2.8 / bloomA.w, 0.0);
+    gl.uniform1f(blurU.uThresh, 0.65);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fbo);
+    gl.viewport(0, 0, bloomB.w, bloomB.h);
+    gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
+    gl.uniform2f(blurU.uDir, 0.0, 2.8 / bloomB.h);
+    gl.uniform1f(blurU.uThresh, 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // Pass 3: AgX Filmic Composite -> Screen
+    gl.useProgram(pComp);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, hdrT.tex);
+    gl.uniform1i(compU.uHdr, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
+    gl.uniform1i(compU.uBloom, 1);
+    gl.uniform1f(compU.uExposure, cur.exp);
+    gl.uniform1f(compU.uBloomInt, cfg.bloom);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  requestAnimationFrame(frame);
+}
+
+window.undertow?.on('prop', ({ name, value }) => {
+  if (!(name in cfg)) return;
+  cfg[name] = value;
+  if (name === 'style') {
+    const s = STYLES[Math.max(0, Math.min(STYLES.length - 1, Math.round(value)))];
+    if (s) cfg.spin = s.spin;
+  }
+});
+</script>

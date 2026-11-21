@@ -6,7 +6,7 @@ CARGO_TARGET_DIR ?= target
 RELEASE_DIR = $(CARGO_TARGET_DIR)/$(if $(CARGO_BUILD_TARGET),$(CARGO_BUILD_TARGET)/)release
 
 build:
-	cargo build --locked --release --target-dir "$(CARGO_TARGET_DIR)"
+	python3 tools/build-release.py "$(CARGO_TARGET_DIR)"
 
 # For packages and system-wide installs. A plain cargo install --path . needs none
 # of this: undertow adds its own launcher entry the first time it is opened.

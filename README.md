@@ -17,13 +17,14 @@ Needs Rust, a C++ compiler, Qt 6 (base, declarative, webengine), LayerShellQt, a
 # Arch
 sudo pacman -S --needed rust qt6-base qt6-declarative qt6-webengine layer-shell-qt git
 
-cargo build --release
-# the result is one self-contained binary: target/release/undertow
+cargo build --locked --release
+# executable: target/release/undertow
 ```
 
 Install it with `cargo install --path .`, or system-wide with `sudo make install` (binary, desktop
-entry and icon under `/usr/local`; `PREFIX` and `DESTDIR` are honoured for packaging). Presets are
-embedded in the binary.
+entry and icon under `/usr/local`). Packagers can set `PREFIX`, `DESTDIR` and
+`CARGO_TARGET_DIR`. The executable embeds the presets. The target system also
+needs the Qt and LayerShellQt runtime libraries and QML modules listed above.
 
 undertow is an ordinary desktop app: after the first run of any `undertow` command it has an entry in
 the app launcher, so KRunner, Kickoff, fuzzel, rofi and the like find it under "Undertow", "wallpaper"

@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Flock: poetic starling murmuration swirling across a golden dusk or rose dawn sky.
 // Uses O(N) spatial-hash flocking with flowing murmuration ribbon attractors and sleek
 // organic bird silhouettes (no chunky chevrons!) over a cached atmospheric backdrop.
@@ -273,7 +274,7 @@ for (let k = 0; k < 24; k++) stepBoids(0.025);
 function frame(now) {
   requestAnimationFrame(frame);
   if (document.hidden) { lastTick = now; return; }
-  if (now - lastDraw < 16.5) return;
+  if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 22.0)) return;
   lastDraw = now;
   if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) resize();
 

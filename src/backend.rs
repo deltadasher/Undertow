@@ -8,7 +8,7 @@ use cxx_qt_lib::QString;
 use serde_json::Value;
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -103,12 +103,12 @@ pub mod qobject {
 pub struct BackendRust {
     port: i32,
     busy: bool,
-    stats_on: Arc<AtomicBool>,
+    stats_gate: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Default for BackendRust {
     fn default() -> Self {
-        Self { port: 0, busy: false, stats_on: Arc::new(AtomicBool::new(false)) }
+        Self { port: 0, busy: false, stats_gate: Arc::new((Mutex::new(false), Condvar::new())) }
     }
 }
 
@@ -122,43 +122,63 @@ impl cxx_qt::Initialize for qobject::Backend {
         // CLI commands -> `command` signal on the Qt thread.
         if let Some(listener) = LISTENER.lock().unwrap().take() {
             let qt = self.qt_thread();
-            thread::spawn(move || {
-                ipc::serve(listener, |line| {
-                    let _ = qt.queue(move |backend| backend.command(QString::from(&line)));
+            let _ = thread::Builder::new()
+                .name("undertow-ipc".into())
+                .stack_size(128 * 1024)
+                .spawn(move || {
+                    ipc::serve(listener, |line| {
+                        let _ = qt.queue(move |backend| backend.command(QString::from(&line)));
+                    });
                 });
-            });
         }
 
-        // Stats sampler: idles until a wallpaper that wants the feed is shown.
+        // Event-driven stats sampler: blocks with 0 CPU wakeups while disabled.
         let qt = self.qt_thread();
-        let enabled = self.rust().stats_on.clone();
-        thread::spawn(move || {
-            let mut sampler = stats::Sampler::new();
-            let mut was_on = false;
-            loop {
-                let on = enabled.load(Ordering::Relaxed);
-                if on && !was_on {
+        let gate = self.rust().stats_gate.clone();
+        let _ = thread::Builder::new()
+            .name("undertow-stats".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut sampler = stats::Sampler::new();
+                let (lock, cvar) = &*gate;
+                loop {
+                    {
+                        let mut on = lock.lock().unwrap();
+                        while !*on {
+                            on = cvar.wait(on).unwrap();
+                        }
+                    }
+                    // Prime deltas once upon waking.
                     sampler.reset();
-                    sampler.sample(); // prime the deltas
-                    thread::sleep(Duration::from_millis(250));
-                }
-                was_on = on;
-                if on {
-                    if let Some(snapshot) = sampler.sample() {
-                        let json = snapshot.to_string();
-                        if qt.queue(move |backend| backend.stats(QString::from(&json))).is_err() {
-                            return; // the QObject is gone, we are shutting down
+                    sampler.sample();
+                    {
+                        let guard = lock.lock().unwrap();
+                        let (guard, _) = cvar.wait_timeout(guard, Duration::from_millis(250)).unwrap();
+                        if !*guard {
+                            continue;
+                        }
+                    }
+                    loop {
+                        if let Some(snapshot) = sampler.sample() {
+                            let json = snapshot.to_string();
+                            if qt.queue(move |backend| backend.stats(QString::from(&json))).is_err() {
+                                return; // the QObject is gone, we are shutting down
+                            }
+                        }
+                        let guard = lock.lock().unwrap();
+                        let (guard, _) = cvar.wait_timeout(guard, Duration::from_secs(1)).unwrap();
+                        if !*guard {
+                            break;
                         }
                     }
                 }
-                thread::sleep(Duration::from_secs(1));
-            }
-        });
+            });
     }
 }
 
 impl qobject::Backend {
     fn wallpapers(&self) -> QString {
+        library::invalidate_cache();
         let list: Vec<Value> = library::all().iter().map(library::Wallpaper::to_json).collect();
         QString::from(&Value::Array(list).to_string())
     }
@@ -195,13 +215,17 @@ impl qobject::Backend {
     }
 
     fn set_stats_enabled(&self, on: bool) {
-        self.rust().stats_on.store(on, Ordering::Relaxed);
+        let (lock, cvar) = &*self.rust().stats_gate;
+        let mut cur = lock.lock().unwrap();
+        if *cur != on {
+            *cur = on;
+            cvar.notify_one();
+        }
     }
 
     fn thumb_path(&self, id: &QString) -> QString {
         let dir = config::thumb_dir();
         let _ = std::fs::create_dir_all(&dir);
-        // Ids are already filesystem-safe; URLs are not, so flatten them.
         let name: String = id.to_string().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         QString::from(&*dir.join(format!("{name}.png")).to_string_lossy())
     }

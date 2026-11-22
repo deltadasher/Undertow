@@ -10,6 +10,15 @@ use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::RwLock;
+
+static CACHE: RwLock<Option<Vec<Wallpaper>>> = RwLock::new(None);
+
+pub fn invalidate_cache() {
+    if let Ok(mut guard) = CACHE.write() {
+        *guard = None;
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Wallpaper {
@@ -116,6 +125,7 @@ pub fn unpack_presets() {
             }
         }
     }
+    invalidate_cache();
 }
 
 fn read_json(path: &Path) -> Option<Map<String, Value>> {
@@ -178,7 +188,7 @@ fn roots() -> [(PathBuf, bool); 2] {
     [(config::wallpaper_dir(), false), (config::preset_dir(), true)]
 }
 
-pub fn all() -> Vec<Wallpaper> {
+fn scan_all() -> Vec<Wallpaper> {
     let mut list: Vec<Wallpaper> = Vec::new();
     for (root, preset) in roots() {
         let Ok(entries) = fs::read_dir(&root) else { continue };
@@ -193,13 +203,35 @@ pub fn all() -> Vec<Wallpaper> {
     list
 }
 
+pub fn all() -> Vec<Wallpaper> {
+    if let Ok(guard) = CACHE.read() {
+        if let Some(ref list) = *guard {
+            return list.clone();
+        }
+    }
+    let list = scan_all();
+    if let Ok(mut guard) = CACHE.write() {
+        *guard = Some(list.clone());
+    }
+    list
+}
+
 pub fn find(id: &str) -> Option<Wallpaper> {
     let id = id.to_lowercase();
     if id.is_empty() || id.contains('/') || id.starts_with('.') {
         return None;
     }
-    // Directory names keep their original case on disk, ids are lowercase.
-    all().into_iter().find(|w| w.id == id)
+    if let Ok(guard) = CACHE.read() {
+        if let Some(ref list) = *guard {
+            return list.iter().find(|w| w.id == id).cloned();
+        }
+    }
+    let list = scan_all();
+    let found = list.iter().find(|w| w.id == id).cloned();
+    if let Ok(mut guard) = CACHE.write() {
+        *guard = Some(list);
+    }
+    found
 }
 
 fn sanitize_id(raw: &str) -> String {
@@ -290,8 +322,10 @@ pub fn add(spec: &str) -> Result<String, String> {
             return Err(format!("'{id}' is already installed"));
         }
         std::os::unix::fs::symlink(&target, &dest).map_err(|e| e.to_string())?;
+        invalidate_cache();
         return find(&id).map(|w| w.id).ok_or_else(|| {
             let _ = fs::remove_file(&dest);
+            invalidate_cache();
             format!("{} has no index.html or undertow.json", target.display())
         });
     }
@@ -329,8 +363,10 @@ pub fn add(spec: &str) -> Result<String, String> {
         let _ = fs::write(dest.join("undertow.json"), serde_json::to_vec_pretty(&manifest).unwrap_or_default());
     }
 
+    invalidate_cache();
     if find(&id).is_none() {
         let _ = fs::remove_dir_all(&dest);
+        invalidate_cache();
         return Err(format!(
             "{} has no web page at its top level. If the page is in a subdirectory, add it as {}/<subdir>. \
              Projects that need a build step (npm etc.) can't be installed directly.",
@@ -378,5 +414,6 @@ pub fn remove(id: &str) -> Result<String, String> {
     if is_link { fs::remove_file(&path) } else { fs::remove_dir_all(&path) }.map_err(|e| e.to_string())?;
     config::reset_props(&w.id);
     let _ = fs::remove_file(config::thumb_dir().join(format!("{}.png", w.id)));
+    invalidate_cache();
     Ok(format!("removed {}", w.id))
 }

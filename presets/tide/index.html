@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Tide Pools: aerial drone view of clear turquoise coastal surf washing gently across
 // warm golden (or cool twilight) wet coastal sand, with organic wispy sea-lace froth
 // (zero geometric Voronoi tiles!), sunlit water glints, and glossy wet-sand sheen.
@@ -219,7 +220,7 @@ if (gl) {
   function frame(now) {
     requestAnimationFrame(frame);
     if (document.hidden) { lastTick = now; return; }
-    if (now - lastDraw < 16.5) return;
+    if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 33.0)) return;
     lastDraw = now;
 
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));

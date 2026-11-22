@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Flow: silky continuous curl-noise silk ribbons using smooth RK2 midpoint integration
 // (eliminates jagged stair-stepping & stippled dots!) with zero-GC typed arrays.
 const canvas = document.getElementById('c');
@@ -202,7 +203,7 @@ for (let k = 0; k < 36; k++) {
 function frame(now) {
   requestAnimationFrame(frame);
   if (document.hidden) { lastTick = now; return; }
-  if (now - lastDraw < 16.5) return;
+  if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 22.0)) return;
   lastDraw = now;
   if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) {
     resize();

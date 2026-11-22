@@ -60,6 +60,16 @@ Window {
         settings.webGLEnabled: true
         settings.accelerated2dCanvasEnabled: true
         settings.localContentCanAccessRemoteUrls: true
+        settings.pluginsEnabled: false
+        settings.pdfViewerEnabled: false
+        settings.dnsPrefetchEnabled: false
+        settings.hyperlinkAuditingEnabled: false
+        settings.javascriptCanOpenWindows: false
+        settings.javascriptCanAccessClipboard: false
+        settings.touchIconsEnabled: false
+        settings.autoLoadIconsForPage: false
+        settings.screenCaptureEnabled: false
+        settings.focusOnNavigationEnabled: false
 
         userScripts.collection: [{
             name: "undertow-bridge",
@@ -72,16 +82,19 @@ Window {
         onLoadingChanged: info => {
             if (info.status === WebEngineView.LoadSucceededStatus) {
                 win.pushAll()
-                if (win.index === 0)
+                // Only capture a picker thumbnail if one does not already exist on disk.
+                if (win.index === 0 && Backend.thumbUrl(win.ctl.currentId) === "")
                     thumbTimer.restart()
+            } else if (info.status === WebEngineView.LoadFailedStatus) {
+                console.error("undertow: failed to load", info.url, "-", info.errorString)
             }
         }
     }
 
-    // A few seconds after a wallpaper loads, keep a snapshot of it for the picker.
+    // A few seconds after a new wallpaper loads, capture one snapshot for the picker.
     Timer {
         id: thumbTimer
-        interval: 4000
+        interval: 3500
         onTriggered: {
             const id = win.ctl.currentId
             if (!win.visible || id === "")

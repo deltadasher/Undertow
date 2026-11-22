@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 118" width="960" height="118">
+  <defs>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#132236"/>
+      <stop offset="100%" stop-color="#0a1320"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5fd7a7"/>
+      <stop offset="100%" stop-color="#38a6c8"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#5fd7a7"/>
+    </marker>
+  </defs>
+
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <!-- Node 1 -->
+    <rect x="8" y="16" width="196" height="86" rx="14" fill="url(#card)" stroke="#5fd7a7" stroke-opacity="0.35" stroke-width="1.2"/>
+    <text x="106" y="49" text-anchor="middle" fill="#eef6fc" font-size="15" font-weight="600">CLI / Lazy Picker</text>
+    <text x="106" y="71" text-anchor="middle" fill="#89a9be" font-size="12">Unix socket IPC</text>
+    <text x="106" y="88" text-anchor="middle" fill="#5fd7a7" font-size="11">0 VRAM until opened</text>
+
+    <line x1="208" y1="59" x2="244" y2="59" stroke="url(#accent)" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Node 2 -->
+    <rect x="252" y="16" width="212" height="86" rx="14" fill="url(#card)" stroke="#5fd7a7" stroke-opacity="0.35" stroke-width="1.2"/>
+    <text x="358" y="49" text-anchor="middle" fill="#eef6fc" font-size="15" font-weight="600">Rust Daemon</text>
+    <text x="358" y="71" text-anchor="middle" fill="#89a9be" font-size="12">Cached HTTP + /proc</text>
+    <text x="358" y="88" text-anchor="middle" fill="#5fd7a7" font-size="11">0 idle wakeups (Condvar)</text>
+
+    <line x1="468" y1="59" x2="504" y2="59" stroke="url(#accent)" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Node 3 -->
+    <rect x="512" y="16" width="212" height="86" rx="14" fill="url(#card)" stroke="#5fd7a7" stroke-opacity="0.35" stroke-width="1.2"/>
+    <text x="618" y="49" text-anchor="middle" fill="#eef6fc" font-size="15" font-weight="600">Lean QtWebEngine</text>
+    <text x="618" y="71" text-anchor="middle" fill="#89a9be" font-size="12">1 shared renderer · 4 MiB cache</text>
+    <text x="618" y="88" text-anchor="middle" fill="#5fd7a7" font-size="11">Adaptive 30–60 FPS · Frozen on pause</text>
+
+    <line x1="728" y1="59" x2="764" y2="59" stroke="url(#accent)" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Node 4 -->
+    <rect x="772" y="16" width="180" height="86" rx="14" fill="url(#card)" stroke="#38a6c8" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="862" y="49" text-anchor="middle" fill="#eef6fc" font-size="15" font-weight="600">wlr-layer-shell</text>
+    <text x="862" y="71" text-anchor="middle" fill="#89a9be" font-size="12">Background layer</text>
+    <text x="862" y="88" text-anchor="middle" fill="#38a6c8" font-size="11">Multi-monitor Wayland</text>
+  </g>
+</svg>

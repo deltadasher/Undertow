@@ -16,13 +16,18 @@ use std::time::Duration;
 pub fn start() -> std::io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            thread::spawn(move || {
-                let _ = handle(stream);
-            });
-        }
-    });
+    thread::Builder::new()
+        .name("undertow-http".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = thread::Builder::new()
+                    .stack_size(128 * 1024)
+                    .spawn(move || {
+                        let _ = handle(stream);
+                    });
+            }
+        })?;
     Ok(port)
 }
 
@@ -55,6 +60,9 @@ fn mime(path: &str) -> &'static str {
 }
 
 fn percent_decode(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -73,13 +81,16 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8], head_only: bool) -> std::io::Result<()> {
+fn write_head(stream: &mut TcpStream, status: &str, content_type: &str, len: usize, cache: &str) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-         Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        body.len()
-    )?;
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\n\
+         Cache-Control: {cache}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8], head_only: bool, cache: &str) -> std::io::Result<()> {
+    write_head(stream, status, content_type, body.len(), cache)?;
     if !head_only {
         stream.write_all(body)?;
     }
@@ -87,35 +98,38 @@ fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]
 }
 
 fn handle(mut stream: TcpStream) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-    let mut host = String::new();
-    loop {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let (request_line, host) = {
+        let mut reader = BufReader::new(&stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line)?;
+        let mut host = String::new();
         let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("host") {
-                host = value.trim().to_ascii_lowercase();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("host") {
+                    host = value.trim().to_ascii_lowercase();
+                }
             }
         }
-    }
+        (request_line, host)
+    };
 
     let mut parts = request_line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let head_only = method == "HEAD";
     if method != "GET" && !head_only {
-        return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed", false);
+        return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed", false, "no-cache");
     }
 
     // "<id>.localhost:<port>" -> "<id>"
     let hostname = host.split(':').next().unwrap_or("");
     let Some(wallpaper) = hostname.strip_suffix(".localhost").and_then(library::find) else {
-        return respond(&mut stream, "404 Not Found", "text/plain", b"unknown wallpaper", head_only);
+        return respond(&mut stream, "404 Not Found", "text/plain", b"unknown wallpaper", head_only, "no-cache");
     };
 
     let mut rel = percent_decode(target.split(['?', '#']).next().unwrap_or("/"));
@@ -128,10 +142,17 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
     // Resolve symlinks and "..", then insist the result is still inside the wallpaper.
     let path = match wallpaper.dir.join(rel.trim_start_matches('/')).canonicalize() {
         Ok(p) if p.starts_with(&wallpaper.dir) && p.is_file() => p,
-        _ => return respond(&mut stream, "404 Not Found", "text/plain", b"not found", head_only),
+        _ => return respond(&mut stream, "404 Not Found", "text/plain", b"not found", head_only, "no-cache"),
     };
+    let ct = mime(&path.to_string_lossy());
+    let cache = if ct.starts_with("text/html") { "no-cache" } else { "public, max-age=60" };
+    if head_only {
+        let len = fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
+        write_head(&mut stream, "200 OK", ct, len, cache)?;
+        return stream.flush();
+    }
     match fs::read(&path) {
-        Ok(body) => respond(&mut stream, "200 OK", mime(&path.to_string_lossy()), &body, head_only),
-        Err(_) => respond(&mut stream, "500 Internal Server Error", "text/plain", b"read failed", head_only),
+        Ok(body) => respond(&mut stream, "200 OK", ct, &body, false, cache),
+        Err(_) => respond(&mut stream, "500 Internal Server Error", "text/plain", b"read failed", false, "no-cache"),
     }
 }

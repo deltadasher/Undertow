@@ -1,5 +1,5 @@
 // The application: owns the current-wallpaper state, one WallWindow per screen,
-// the picker window and the tray icon. All persistence goes through Backend (Rust).
+// a lazily-loaded picker window and the tray icon. All persistence goes through Backend (Rust).
 import QtQml
 import QtQuick
 import Qt.labs.platform as Platform
@@ -19,10 +19,19 @@ QtObject {
     property string status: ""
     property bool statusOk: true
 
+    // Coalesce rapid slider drags into a single disk write after 200 ms.
+    property var pendingSaves: ({})
+
     signal pushProp(string name, var value)
     signal pushAllProps()
     signal statsTick(string json)
     signal reloadViews()
+
+    onPausedChanged: syncStats()
+
+    function syncStats() {
+        Backend.setStatsEnabled(!paused && current ? current.stats : false)
+    }
 
     // Injected into every page before its own scripts run.
     readonly property string bridgeSource: `
@@ -56,6 +65,14 @@ QtObject {
         return id.startsWith("http://") || id.startsWith("https://")
     }
 
+    function flushPendingSaves() {
+        for (const key in pendingSaves) {
+            const entry = pendingSaves[key]
+            Backend.setProp(entry.id, entry.name, JSON.stringify(entry.value))
+        }
+        pendingSaves = ({})
+    }
+
     function refresh() {
         wallpapers = JSON.parse(Backend.wallpapers())
         if (currentId === "" || isUrl(currentId))
@@ -68,6 +85,7 @@ QtObject {
     }
 
     function apply(id) {
+        flushPendingSaves()
         let manifest = null
         let url = id
         if (!isUrl(id)) {
@@ -80,7 +98,7 @@ QtObject {
         current = manifest
         propValues = manifest ? JSON.parse(Backend.propValues(id)) : ({})
         propsRevision++
-        Backend.setStatsEnabled(manifest ? manifest.stats : false)
+        syncStats()
         Backend.setCurrent(id)
         if (currentUrl === url)
             reloadViews()
@@ -92,9 +110,10 @@ QtObject {
     function setProp(name, value) {
         if (!current)
             return
-        Backend.setProp(currentId, name, JSON.stringify(value))
         propValues[name] = value   // in place: the editors must not be rebuilt mid-drag
         pushProp(name, value)
+        pendingSaves[currentId + ":" + name] = { id: currentId, name: name, value: value }
+        saveTimer.restart()
     }
 
     function reloadProps() {
@@ -108,14 +127,27 @@ QtObject {
     function resetProps() {
         if (!current)
             return
+        pendingSaves = ({})
+        saveTimer.stop()
         Backend.resetProps(currentId)
         reloadProps()
     }
 
+    property var picker: null
+
     function showPicker() {
-        picker.show()
-        picker.raise()
-        picker.requestActivate()
+        if (!picker) {
+            const comp = Qt.createComponent("Picker.qml")
+            if (comp.status === Component.Ready)
+                picker = comp.createObject(app, { ctl: app })
+            else
+                console.error("undertow: failed to load Picker.qml:", comp.errorString())
+        }
+        if (picker) {
+            picker.show()
+            picker.raise()
+            picker.requestActivate()
+        }
     }
 
     function say(ok, message) {
@@ -136,8 +168,13 @@ QtObject {
         case "reload": reloadViews(); break
         case "pause": paused = true; break
         case "resume": paused = false; break
-        case "quit": Qt.quit(); break
+        case "quit": flushPendingSaves(); Qt.quit(); break
         }
+    }
+
+    property Timer saveTimer: Timer {
+        interval: 200
+        onTriggered: app.flushPendingSaves()
     }
 
     property Connections backendEvents: Connections {
@@ -159,8 +196,6 @@ QtObject {
         delegate: WallWindow { ctl: app }
     }
 
-    property Picker picker: Picker { ctl: app }
-
     property Platform.SystemTrayIcon tray: Platform.SystemTrayIcon {
         visible: !Backend.headless()
         icon.source: "qrc:/qt/qml/dev/undertow/assets/undertow.svg"
@@ -174,7 +209,7 @@ QtObject {
             Platform.MenuItem { text: app.paused ? "Resume" : "Pause"; onTriggered: app.paused = !app.paused }
             Platform.MenuItem { text: "Reload"; onTriggered: app.reloadViews() }
             Platform.MenuSeparator {}
-            Platform.MenuItem { text: "Quit undertow"; onTriggered: Qt.quit() }
+            Platform.MenuItem { text: "Quit undertow"; onTriggered: { app.flushPendingSaves(); Qt.quit() } }
         }
     }
 

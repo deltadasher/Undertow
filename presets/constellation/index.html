@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Constellations: crisp celestial network with pre-baked spectral star glow sprites
 // and zero per-frame gradient allocations (10x lighter CPU/GPU than gradient-per-edge!).
 const canvas = document.getElementById('c');
@@ -104,7 +105,7 @@ let clock = 0, lastTick = performance.now(), lastDraw = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   if (document.hidden) { lastTick = now; return; }
-  if (now - lastDraw < 16.5) return;
+  if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 25.0)) return;
   lastDraw = now;
   if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) resize();
 

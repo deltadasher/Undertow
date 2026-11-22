@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Event Horizon: real-time WebGL2 exact Kerr relativistic black hole (u = 1/r Mino-time RK4).
 // Features pre-baked seamless MRI turbulence LUT + 2-pass half-res HDR bloom + AgX tone mapping
 // for cinema-grade visuals at whisper-quiet desktop GPU load.
@@ -600,7 +601,7 @@ if (gl && gl.getExtension('EXT_color_buffer_float')) {
   function frame(now) {
     requestAnimationFrame(frame);
     if (document.hidden) { lastTick = now; return; }
-    if (now - lastDraw < 16.5) return; // whisper-quiet 60 FPS cap
+    if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 25.0)) return; // whisper-quiet 60 FPS cap
     lastDraw = now;
 
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));

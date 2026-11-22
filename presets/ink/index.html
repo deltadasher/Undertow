@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Ink: silky GPU Navier-Stokes fluid ink plumes sinking and curling through deep water.
 // Upgraded with volumetric slope shading, pearlescent depth edges, zero FBO resize leaks,
 // and quiet 60 FPS pacing. Drag to stir and trail ink; click to release a heavy plume.
@@ -234,7 +235,7 @@ let lastTick = performance.now(), lastDraw = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   if (document.hidden) { lastTick = now; return; }
-  if (now - lastDraw < 15.5) return;
+  if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 22.0)) return;
   lastDraw = now;
 
   const dt = Math.min(1 / 30, Math.max(1 / 240, (now - lastTick) / 1000));

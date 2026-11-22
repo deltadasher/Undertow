@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Snow: serene moonlit winter alpine night with cached frosted mountain silhouettes,
 // crisp crescent moon (no blurry grey smudge!), pre-baked bokeh snowflake sprites,
 // swirling gusts, and soft accumulating snowdrifts.
@@ -249,7 +250,7 @@ let clock = 0, lastTick = performance.now(), lastDraw = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   if (document.hidden) { lastTick = now; return; }
-  if (now - lastDraw < 16.5) return;
+  if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 25.0)) return;
   lastDraw = now;
   if (Math.max(320, Math.round(innerWidth)) !== W || Math.max(200, Math.round(innerHeight)) !== H) resize();
 

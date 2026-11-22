@@ -8,6 +8,7 @@
 </style>
 <canvas id="c"></canvas>
 <script>
+let __utActiveUntil = 0; addEventListener('mousemove', () => { __utActiveUntil = performance.now() + 1800; }, { passive: true }); addEventListener('mousedown', () => { __utActiveUntil = performance.now() + 2200; }, { passive: true });
 // Nebula: deep JWST/Hubble emission nebula with dramatic dark space voids,
 // sculpted Bok-globule dust silhouettes, glowing ionized ridges, and crisp starfields.
 const canvas = document.getElementById('c');
@@ -217,7 +218,7 @@ if (gl) {
   function frame(now) {
     requestAnimationFrame(frame);
     if (document.hidden) { lastTick = now; return; }
-    if (now - lastDraw < 16.5) return;
+    if (now - lastDraw < (now < __utActiveUntil ? 16.5 : 33.0)) return;
     lastDraw = now;
 
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));

@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtWebEngine
 import dev.undertow
 
 ApplicationWindow {
@@ -108,12 +109,17 @@ ApplicationWindow {
             anchors.rightMargin: 18
             spacing: 18
             CheckBox {
+                id: autostartBox
                 text: "Start at login"
                 checked: Backend.autostart()
-                onToggled: Backend.setAutostart(checked)
+                onToggled: {
+                    Backend.setAutostart(checked)
+                    checked = Backend.autostart()
+                }
             }
             CheckBox {
                 text: "Show in app launcher"
+                visible: !Backend.sandboxed()
                 checked: Backend.launcher()
                 onToggled: Backend.setLauncher(checked)
             }
@@ -249,6 +255,111 @@ ApplicationWindow {
                     elide: Text.ElideMiddle
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: win.line }
+
+                // Sandboxed / non-layer-shell controls: live in-app preview + static portal apply + bridge status.
+                ColumnLayout {
+                    visible: !Backend.hasLayerShell()
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Rectangle {
+                        visible: !DisplayBridge.active
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 165
+                        radius: 6
+                        clip: true
+                        color: "#070b10"
+                        border.color: win.line
+
+                        Loader {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            active: !Backend.hasLayerShell() && !DisplayBridge.active && win.visible
+                            sourceComponent: WebEngineView {
+                                id: previewWeb
+                                url: win.ctl.currentUrl
+                                audioMuted: true
+                                backgroundColor: "black"
+                                settings.showScrollBars: false
+                                settings.webGLEnabled: true
+                                settings.accelerated2dCanvasEnabled: true
+                                settings.localContentCanAccessRemoteUrls: true
+                                settings.pluginsEnabled: false
+                                settings.pdfViewerEnabled: false
+                                userScripts.collection: [{
+                                    name: "undertow-bridge",
+                                    sourceCode: win.ctl.bridgeSource,
+                                    injectionPoint: WebEngineScript.DocumentCreation,
+                                    worldId: WebEngineScript.MainWorld
+                                }]
+                                function emit(event, detailJson) {
+                                    runJavaScript("window.undertow && window.undertow._emit(" + JSON.stringify(event) + "," + detailJson + ");")
+                                }
+                                onLoadingChanged: info => {
+                                    if (info.status === WebEngineView.LoadSucceededStatus) {
+                                        for (const name in win.ctl.propValues)
+                                            emit("prop", JSON.stringify({ name: name, value: win.ctl.propValues[name] }))
+                                    }
+                                }
+                                Connections {
+                                    target: win.ctl
+                                    function onPushProp(name, value) { previewWeb.emit("prop", JSON.stringify({ name: name, value: value })) }
+                                    function onPushAllProps() {
+                                        for (const name in win.ctl.propValues)
+                                            previewWeb.emit("prop", JSON.stringify({ name: name, value: win.ctl.propValues[name] }))
+                                    }
+                                    function onStatsTick(json) { previewWeb.emit("stats", json) }
+                                    function onReloadViews() { previewWeb.reload() }
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Rectangle {
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: DisplayBridge.active ? win.accent : "#e5b567"
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: DisplayBridge.active
+                                  ? "Live background connected"
+                                  : "Live background requires undertow-display on host"
+                            font.pixelSize: 11
+                            color: DisplayBridge.active ? win.accent : win.dim
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    RowLayout {
+                        visible: !DisplayBridge.active
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Btn {
+                            Layout.fillWidth: true
+                            text: DisplayBridge.busy ? "Applying…" : "Apply Static"
+                            tint: win.accent
+                            enabled: !DisplayBridge.busy && win.ctl.currentUrl !== ""
+                            onClicked: {
+                                win.ctl.say(true, "Rendering wallpaper snapshot…")
+                                DisplayBridge.applyStaticPortal()
+                            }
+                        }
+                        Btn {
+                            text: "Live Setup"
+                            onClicked: {
+                                DisplayBridge.copyCommand("curl -fsSL https://github.com/deltadasher/Undertow/releases/latest/download/undertow-display -o ~/.local/bin/undertow-display && chmod +x ~/.local/bin/undertow-display && ~/.local/bin/undertow-display")
+                                win.ctl.say(true, "Copied undertow-display command to clipboard")
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: win.line }
+                }
 
                 ScrollView {
                     id: scroll

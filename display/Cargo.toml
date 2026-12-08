@@ -1,0 +1,19 @@
+[package]
+name = "undertow-display"
+version = "0.2.0"
+edition = "2021"
+description = "Lightweight Wayland wlr-layer-shell display client for sandboxed Undertow"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/deltadasher/Undertow"
+
+[dependencies]
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

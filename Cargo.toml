@@ -3,6 +3,8 @@ name = "undertow"
 version = "0.2.0"
 edition = "2021"
 description = "Interactive web wallpapers for Wayland"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/deltadasher/Undertow"
 
 [dependencies]
 cxx = "1"

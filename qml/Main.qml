@@ -18,6 +18,7 @@ QtObject {
     property bool paused: false
     property string status: ""
     property bool statusOk: true
+    readonly property bool useNativeLayerShell: Backend.hasLayerShell()
 
     // Coalesce rapid slider drags into a single disk write after 200 ms.
     property var pendingSaves: ({})
@@ -27,7 +28,30 @@ QtObject {
     signal statsTick(string json)
     signal reloadViews()
 
-    onPausedChanged: syncStats()
+    onPausedChanged: {
+        syncStats()
+        if (!useNativeLayerShell)
+            DisplayBridge.setPaused(paused)
+    }
+
+    onPushProp: (name, value) => {
+        if (!useNativeLayerShell)
+            DisplayBridge.emitEvent("prop", JSON.stringify({ name: name, value: value }))
+    }
+    onPushAllProps: {
+        if (!useNativeLayerShell) {
+            for (const name in propValues)
+                DisplayBridge.emitEvent("prop", JSON.stringify({ name: name, value: propValues[name] }))
+        }
+    }
+    onStatsTick: json => {
+        if (!useNativeLayerShell)
+            DisplayBridge.emitEvent("stats", json)
+    }
+    onReloadViews: {
+        if (!useNativeLayerShell)
+            DisplayBridge.reload()
+    }
 
     function syncStats() {
         Backend.setStatsEnabled(!paused && current ? current.stats : false)
@@ -104,6 +128,8 @@ QtObject {
             reloadViews()
         else
             currentUrl = url
+        if (!useNativeLayerShell)
+            DisplayBridge.setUrl(url)
         return true
     }
 
@@ -191,8 +217,18 @@ QtObject {
         }
     }
 
+    property Connections bridgeEvents: Connections {
+        target: DisplayBridge
+        function onPageLoaded() {
+            app.pushAllProps()
+        }
+        function onPortalResult(ok, message) {
+            app.say(ok, message)
+        }
+    }
+
     property Instantiator walls: Instantiator {
-        model: Qt.application.screens
+        model: app.useNativeLayerShell ? Qt.application.screens : []
         delegate: WallWindow { ctl: app }
     }
 
@@ -214,6 +250,8 @@ QtObject {
     }
 
     Component.onCompleted: {
+        if (!useNativeLayerShell)
+            DisplayBridge.setBridgeSource(bridgeSource)
         wallpapers = JSON.parse(Backend.wallpapers())
         if (!apply(Backend.current()))
             apply("snow")

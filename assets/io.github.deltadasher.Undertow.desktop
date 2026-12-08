@@ -5,12 +5,11 @@ GenericName=Live Wallpaper
 Comment=Pick and install interactive live wallpapers
 Keywords=wallpaper;live;animated;interactive;background;desktop;lively;web;
 Exec=undertow
-TryExec=undertow
-Icon=undertow
+Icon=io.github.deltadasher.Undertow
 Terminal=false
 Categories=Settings;DesktopSettings;
 StartupNotify=true
-StartupWMClass=undertow
+StartupWMClass=io.github.deltadasher.Undertow
 SingleMainWindow=true
 Actions=pause;resume;quit;
 

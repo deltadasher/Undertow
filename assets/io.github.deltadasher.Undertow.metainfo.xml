@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.deltadasher.Undertow</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0 OR MIT</project_license>
+
+  <name>Undertow</name>
+  <summary>Interactive live WebGL2 &amp; HTML wallpapers</summary>
+
+  <developer id="io.github.deltadasher">
+    <name>deltadasher</name>
+  </developer>
+
+  <description>
+    <p>
+      Undertow renders interactive WebGL2, Canvas2D, and HTML scenes as your Linux desktop wallpaper — compatible with Lively Wallpaper packages out of the box.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>22 built-in interactive WebGL2 and Canvas2D presets with live property sliders, toggles, and color pickers</li>
+      <li>Install community wallpapers and Lively Wallpaper packages directly from GitHub</li>
+      <li>Single shared GPU-accelerated renderer with adaptive frame rates and freeze-on-pause</li>
+      <li>Applies rendered wallpapers directly via the XDG Wallpaper Portal out of the box, or streams live 60 FPS interactive backgrounds on Wayland compositors (KDE Plasma, Hyprland, niri, sway, river) via the lightweight undertow-display companion</li>
+      <li>System tray controls, login autostart via the Background Portal, and a full CLI for scripting</li>
+    </ul>
+  </description>
+
+  <keywords>
+    <keyword>wallpaper</keyword>
+    <keyword>live wallpaper</keyword>
+    <keyword>lively</keyword>
+    <keyword>lively wallpaper</keyword>
+    <keyword>animated wallpaper</keyword>
+    <keyword>interactive</keyword>
+    <keyword>webgl</keyword>
+    <keyword>wayland</keyword>
+    <keyword>background</keyword>
+  </keywords>
+
+  <launchable type="desktop-id">io.github.deltadasher.Undertow.desktop</launchable>
+
+  <url type="homepage">https://github.com/deltadasher/Undertow</url>
+  <url type="bugtracker">https://github.com/deltadasher/Undertow/issues</url>
+  <url type="vcs-browser">https://github.com/deltadasher/Undertow</url>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#359d74</color>
+    <color type="primary" scheme_preference="dark">#111821</color>
+  </branding>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Wallpaper picker and live property controls</caption>
+      <image width="1080" height="700">https://raw.githubusercontent.com/deltadasher/Undertow/v0.2.0/assets/screenshot-picker.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Built-in WebGL2 and Canvas2D presets</caption>
+      <image width="1080" height="700">https://raw.githubusercontent.com/deltadasher/Undertow/v0.2.0/assets/screenshot-presets.png</image>
+    </screenshot>
+  </screenshots>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <requires>
+    <display_length compare="ge">760</display_length>
+  </requires>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.2.0" date="2026-12-08">
+      <description>
+        <p>Initial release with 22 built-in WebGL2/Canvas2D presets, Lively Wallpaper compatibility, adaptive frame pacing, XDG Wallpaper/Background portal integration, and the lightweight undertow-display Wayland bridge for Flatpak.</p>
+      </description>
+    </release>
+  </releases>
+</component>

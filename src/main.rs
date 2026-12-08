@@ -58,7 +58,11 @@ fn run_daemon(show_picker: bool, headless: bool) -> ExitCode {
     library::unpack_presets();
 
     if std::env::var_os("QT_QPA_PLATFORM").is_none() {
-        std::env::set_var("QT_QPA_PLATFORM", "wayland");
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            std::env::set_var("QT_QPA_PLATFORM", "wayland");
+        } else if std::env::var_os("DISPLAY").is_some() {
+            std::env::set_var("QT_QPA_PLATFORM", "xcb");
+        }
     }
     let code = backend::qobject::run_app();
     ipc::cleanup();

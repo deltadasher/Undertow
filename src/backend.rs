@@ -28,6 +28,9 @@ pub mod qobject {
         /// Creates the QApplication, loads Main.qml and runs the event loop until quit.
         #[rust_name = "run_app"]
         fn undertow_run() -> i32;
+        /// Requests background autostart via org.freedesktop.portal.Background (Flatpak).
+        #[rust_name = "request_background"]
+        fn undertow_request_background(enable: bool) -> i32;
     }
 
     #[auto_cxx_name]
@@ -84,6 +87,10 @@ pub mod qobject {
         fn launcher(self: &Backend) -> bool;
         #[qinvokable]
         fn set_launcher(self: &Backend, on: bool);
+        #[qinvokable]
+        fn sandboxed(self: &Backend) -> bool;
+        #[qinvokable]
+        fn has_layer_shell(self: &Backend) -> bool;
 
         /// One JSON stats snapshot per second while the feed is enabled.
         #[qsignal]
@@ -284,5 +291,11 @@ impl qobject::Backend {
     }
     fn set_launcher(&self, on: bool) {
         desktop::set_launcher(on);
+    }
+    fn sandboxed(&self) -> bool {
+        desktop::is_flatpak()
+    }
+    fn has_layer_shell(&self) -> bool {
+        desktop::has_layer_shell()
     }
 }

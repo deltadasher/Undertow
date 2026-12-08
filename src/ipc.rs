@@ -9,7 +9,15 @@ use std::{env, fs};
 
 fn socket_path() -> PathBuf {
     match env::var_os("XDG_RUNTIME_DIR") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir).join("undertow.sock"),
+        Some(dir) if !dir.is_empty() => {
+            // Inside Flatpak, $XDG_RUNTIME_DIR/app/$FLATPAK_ID is shared across instances.
+            if let Some(app_id) = env::var_os("FLATPAK_ID").filter(|s| !s.is_empty()) {
+                let app_dir = PathBuf::from(&dir).join("app").join(app_id);
+                let _ = fs::create_dir_all(&app_dir);
+                return app_dir.join("undertow.sock");
+            }
+            PathBuf::from(dir).join("undertow.sock")
+        }
         _ => env::temp_dir().join(format!("undertow-{}.sock", env::var("USER").unwrap_or_default())),
     }
 }

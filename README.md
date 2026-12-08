@@ -74,6 +74,18 @@ cargo install --path .     # installs ~/.cargo/bin/undertow
 sudo make install
 ```
 
+### Flatpak + `undertow-display`
+
+When running Undertow inside Flatpak, Wayland compositors strip `zwlr_layer_shell_v1` from sandboxed clients (`wp_security_context_v1`). Undertow automatically detects this and provides:
+- **Live in-app preview + static wallpaper apply** via `org.freedesktop.portal.Wallpaper` out of the box.
+- **Full live animated & mouse-interactive Wayland backgrounds** via the tiny standalone `undertow-display` companion (~500 KB, zero Qt/Chromium dependencies):
+
+```bash
+curl -fsSL https://github.com/deltadasher/Undertow/releases/latest/download/undertow-display \
+  -o ~/.local/bin/undertow-display && chmod +x ~/.local/bin/undertow-display
+~/.local/bin/undertow-display
+```
+
 ```bash
 undertow                         # open picker & tray app
 undertow --background            # start in tray only
